@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aura TV</string>
+    <!-- Accessibility service label: it drives boot hand-off and key tones. -->
+    <string name="a11y_label">Aura TV</string>
+</resources>

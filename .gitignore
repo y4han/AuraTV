@@ -1,0 +1,18 @@
+# Build output and local-only artefacts
+app/build/
+app/dist/
+app/keys/
+
+# Never commit a signing key. Losing it breaks upgrades; leaking it breaks trust.
+*.keystore
+*.jks
+
+# Toolchain is downloaded per machine, not checked in
+toolchain/
+tools/
+downloads/
+
+# macOS/Windows noise
+.DS_Store
+Thumbs.db
+*~

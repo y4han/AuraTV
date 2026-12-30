@@ -866,6 +866,25 @@ public final class MainActivity extends Activity {
         editLp.topMargin = dpi(8f);
         panel.addView(settingsEdit, editLp);
 
+        // Pressing "done" on the IME, or OK on the remote while the field has focus, has
+        // to commit the city. Without this the only way to save was to move focus down to
+        // the button, and a user who typed a name and pressed OK saw the old city stay
+        // put, which reads as "the search found nothing".
+        settingsEdit.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                boolean done = actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_GO
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                            && event.getAction() == KeyEvent.ACTION_DOWN);
+                if (done) {
+                    submitCity();
+                    return true;
+                }
+                return false;
+            }
+        });
+
         settingsStatus = new TextView(this);
         settingsStatus.setText("留空并恢复自动定位；自动定位来自当前公网 IP，手动填写优先。");
         settingsStatus.setTextColor(0xB3FFFFFF);
@@ -887,25 +906,7 @@ public final class MainActivity extends Activity {
         TextView save = makeButton("保存并更新", new Runnable() {
             @Override
             public void run() {
-                String city = settingsEdit.getText().toString().trim();
-                if (city.length() == 0) {
-                    settingsStatus.setText("正在恢复自动定位…");
-                    weatherRepo.setManualCity("", new WeatherRepository.Callback() {
-                        @Override
-                        public void onResult(WeatherRepository.WeatherData data, String status) {
-                            weatherCallback(data, status);
-                            if (settingsVisible) settingsEdit.setText("");
-                        }
-                    });
-                } else {
-                    settingsStatus.setText("正在查找城市并更新天气…");
-                    weatherRepo.setManualCity(city, new WeatherRepository.Callback() {
-                        @Override
-                        public void onResult(WeatherRepository.WeatherData data, String status) {
-                            weatherCallback(data, status);
-                        }
-                    });
-                }
+                submitCity();
             }
         });
         buttons.addView(save);
@@ -956,6 +957,41 @@ public final class MainActivity extends Activity {
         close.setNextFocusDownId(settingsEdit.getId());
         settingsEdit.setNextFocusUpId(close.getId());
         settingsEdit.requestFocus();
+    }
+
+    /** Reads the city field and commits it. Shared by the button and the IME action. */
+    private void submitCity() {
+        if (settingsEdit == null || settingsStatus == null) return;
+        String city = settingsEdit.getText().toString().trim();
+
+        // An IME that commits the pinyin and the chosen candidate in one go can leave the
+        // same word stranded twice ("AA"). Collapse an immediately repeated tail once.
+        int len = city.length();
+        if (len >= 4) {
+            int half = len / 2;
+            if (len % 2 == 0 && city.substring(0, half).equals(city.substring(half))) {
+                city = city.substring(0, half);
+            }
+        }
+
+        if (city.length() == 0) {
+            settingsStatus.setText("正在恢复自动定位…");
+            weatherRepo.setManualCity("", new WeatherRepository.Callback() {
+                @Override
+                public void onResult(WeatherRepository.WeatherData data, String status) {
+                    weatherCallback(data, status);
+                    if (settingsVisible) settingsEdit.setText("");
+                }
+            });
+        } else {
+            settingsStatus.setText("正在查找城市并更新天气…");
+            weatherRepo.setManualCity(city, new WeatherRepository.Callback() {
+                @Override
+                public void onResult(WeatherRepository.WeatherData data, String status) {
+                    weatherCallback(data, status);
+                }
+            });
+        }
     }
 
     /** Adds the marimba sound toggle row to the settings panel (default ON). */

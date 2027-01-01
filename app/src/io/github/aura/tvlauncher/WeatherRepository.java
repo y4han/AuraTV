@@ -144,7 +144,10 @@ final class WeatherRepository {
 
     /** Only explicit user actions can re-enable weather. An empty choice selects IP. */
     void setManualCity(String city, Callback cb) {
-        if (!closed && city != null) request(city.trim(), null, true, cb);
+        if (closed || city == null) return;
+        String query = city.trim();
+        Loc saved = !query.isEmpty() && query.equals(manualCity()) ? savedLocation() : null;
+        request(query, saved, saved == null, cb);
     }
 
     // null = periodic refresh, empty = return to automatic location, otherwise a city.
@@ -477,12 +480,25 @@ final class WeatherRepository {
         }
     }
 
+    // Only the worker waits. A replacement Activity shares this process-wide budget.
+    private static long lastSearchNs;
+    private static synchronized void paceSearch() throws InterruptedException {
+        while (lastSearchNs != 0) {
+            long remaining = 1_000_000_000L - (System.nanoTime() - lastSearchNs);
+            if (remaining <= 0) break;
+            Thread.sleep(remaining / 1_000_000L + 1);
+        }
+        lastSearchNs = System.nanoTime();
+    }
+
     private String httpGet(long id, String urlStr, int timeoutMs) throws Exception {
         if (id != generation) return null;
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
             if (!"https".equals(url.getProtocol())) return null;
+            if ("nominatim.openstreetmap.org".equals(url.getHost())) paceSearch();
+            if (id != generation) return null;
             conn = (HttpURLConnection) url.openConnection();
             activeConnection = conn;
             if (id != generation) return null;
@@ -491,7 +507,7 @@ final class WeatherRepository {
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "AuraTV/1.0 (Android TV)");
+            conn.setRequestProperty("User-Agent", "AuraTV (Android TV, https://github.com/y4han/AuraTV)");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) return null;
             StringBuilder sb = new StringBuilder();

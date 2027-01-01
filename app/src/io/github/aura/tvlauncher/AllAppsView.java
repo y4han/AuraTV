@@ -35,6 +35,13 @@ final class AllAppsView extends View {
     private final RectF dest = new RectF();
 
     private int selected = 0;
+    private int recentIndex = -1;
+    private final Paint recentFocus = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    void highlightRecent(int index) {
+        recentIndex = index;
+        invalidate();
+    }
     private float[] scale = new float[0];
     private float[] alpha = new float[0];
     private float[] fromScale, fromAlpha;
@@ -49,6 +56,9 @@ final class AllAppsView extends View {
     AllAppsView(Context context) {
         super(context);
         setWillNotDraw(false);
+        recentFocus.setColor(0xFFFFFFFF);
+        recentFocus.setStyle(Paint.Style.STROKE);
+        recentFocus.setStrokeWidth(Ui.dp(context, 2));
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setTypeface(Ui.MEDIUM);
         textPaint.setColor(0xFFFFFFFF);
@@ -182,7 +192,7 @@ final class AllAppsView extends View {
         int n = apps.size();
         for (int pass = 0; pass < 2; pass++) {
             for (int i = 0; i < n; i++) {
-                boolean isSel = i == selected;
+                boolean isSel = recentIndex < 0 && i == selected;
                 if ((pass == 0) == isSel) continue;
                 drawItem(canvas, i, isSel);
             }
@@ -195,6 +205,12 @@ final class AllAppsView extends View {
         for (int i = 0; i < recents.size(); i++) {
             AppTile e = recents.get(i);
             float cx = gridLeft + recentStep * 0.45f + i * recentStep;
+            if (recentIndex == i) {
+                float radius = Ui.dp(getContext(), 23);
+                dest.set(cx - radius, recentCy - radius, cx + radius, recentCy + radius);
+                float corner = Ui.dp(getContext(), 10);
+                canvas.drawRoundRect(dest, corner, corner, recentFocus);
+            }
             if (e.iconArt != null) {
                 float size = recentArtSize;
                 dest.set(cx - size / 2f, recentCy - size / 2f, cx + size / 2f, recentCy + size / 2f);
@@ -220,12 +236,12 @@ final class AllAppsView extends View {
         float cx = cellLeft + iconCxOffset;
         float cy = cellTop + iconCyOffset;
         if (e.iconArt != null) {
-            float size = iconArtSize * scale[i];
+            float size = iconArtSize * (recentIndex < 0 ? scale[i] : IDLE_SCALE);
             dest.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f);
-            bitmapPaint.setAlpha(Math.max(0, Math.min(255, Math.round(alpha[i] * 255f))));
+            bitmapPaint.setAlpha(Math.max(0, Math.min(255, Math.round((recentIndex < 0 ? alpha[i] : IDLE_ALPHA) * 255f))));
             canvas.drawBitmap(e.iconArt.bitmap, null, dest, bitmapPaint);
         }
-        textPaint.setAlpha(Math.max(0, Math.min(255, Math.round(alpha[i] * 255f))));
+        textPaint.setAlpha(Math.max(0, Math.min(255, Math.round((recentIndex < 0 ? alpha[i] : IDLE_ALPHA) * 255f))));
         float maxWidth = cellW + colGap - Ui.dp(getContext(), 2f);
         float baseSize = textPaint.getTextSize();
         float textWidth = textPaint.measureText(e.name);

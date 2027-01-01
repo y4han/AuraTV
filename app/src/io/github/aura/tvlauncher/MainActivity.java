@@ -8,8 +8,6 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,7 +25,6 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -131,6 +128,7 @@ public final class MainActivity extends Activity {
     private boolean autoRotateActive;
     private TextView autoRotateToggleView;
 
+    private PanelUi panels;
     private FrameLayout settingsOverlay;
     private FrameLayout dockPickerOverlay;
     private EditText settingsEdit;
@@ -152,6 +150,7 @@ public final class MainActivity extends Activity {
     private int mode = MODE_HOME;
     private int selectedDock = 0;
     private int selectedGrid = 0;
+    private int recentIndex = -1;
     private int lastGrid = 0;
     private boolean launching = false;
     private boolean allAppsLoaded = false;
@@ -229,7 +228,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        reenableBootReceiver();
+        panels = new PanelUi(this);
+        if (BootPolicy.enabled(this)) reenableBootReceiver();
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         weatherRepo = new WeatherRepository(this);
         autoRotateEnabled = prefs.getBoolean("auto_rotate", true);
@@ -582,6 +582,9 @@ public final class MainActivity extends Activity {
     private void showPreview(AppEntry e, boolean grid, boolean animate) {
         preview.setVisibility(e == null ? View.INVISIBLE : View.VISIBLE);
         if (e == null) return;
+        View surface = grid ? allAppsView : dockView;
+        String label = grid ? (recentIndex >= 0 ? "最近使用，" : "全部应用，") : "常用栏，";
+        surface.setContentDescription(label + e.name);
         preview.show(e, grid, animate);
         aurora.setPalette(e.mainColor, e.accentColor, animate);
     }
@@ -672,6 +675,7 @@ public final class MainActivity extends Activity {
     private void exitToHome(boolean animate) {
         if (mode == MODE_HOME) return;
         mode = MODE_HOME;
+        recentIndex = -1;
         allAppsView.animate().cancel();
         if (animate) {
             allAppsView.animate().alpha(0f).translationY(dpi(10f)).setDuration(180L)
@@ -750,6 +754,25 @@ public final class MainActivity extends Activity {
     }
 
     private void moveGrid(int dx, int dy) {
+        if (recentIndex >= 0 || (dy < 0 && selectedGrid < AppPages.COLS)) {
+            List<AppTile> recent = buildRecents();
+            if (recentIndex >= 0 && (dy > 0 || recent.isEmpty())) {
+                sfx.playSwitch();
+                applyGridSelection(true);
+                return;
+            }
+            if (!recent.isEmpty()) {
+                int next = recentIndex < 0 ? Math.min(selectedGrid, recent.size() - 1)
+                        : Math.max(0, Math.min(recent.size() - 1, recentIndex + dx));
+                if (next != recentIndex) {
+                    recentIndex = next;
+                    allAppsView.highlightRecent(next);
+                    sfx.playSwitch();
+                    showPreview(details(recent.get(next)), true, true);
+                }
+                return;
+            }
+        }
         selectGrid(AppPages.move(selectedGrid, allApps.size(), dx, dy));
     }
 
@@ -761,6 +784,8 @@ public final class MainActivity extends Activity {
     }
 
     private void applyGridSelection(boolean animate) {
+        recentIndex = -1;
+        allAppsView.highlightRecent(-1);
         int first = AppPages.start(selectedGrid);
         boolean changed = first != pageStart;
         AppEntry e = details(allApps.get(selectedGrid));
@@ -780,6 +805,14 @@ public final class MainActivity extends Activity {
         showPreview(e, true, animate);
     }
 
+    private AppEntry gridEntry() {
+        if (recentIndex >= 0) {
+            List<AppTile> recent = buildRecents();
+            return recentIndex < recent.size() ? details(recent.get(recentIndex)) : null;
+        }
+        return selectedGrid < allApps.size() ? details(allApps.get(selectedGrid)) : null;
+    }
+
     private void launchEntry(AppEntry e) {
         if (e == null) return;
         sfx.playConfirm();
@@ -789,13 +822,12 @@ public final class MainActivity extends Activity {
         }
         handler.removeCallbacks(autoRotateTick);
         autoRotateActive = false;
-        recordLaunch(e);
-        allAppsView.setRecents(buildRecents());
         Intent i = new Intent(e.launchIntent);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         launching = true;
         try {
             startActivity(i);
+            recordLaunch(e);
         } catch (Throwable t) {
             launching = false;
             Log.w(TAG, "launch failed: " + t.getClass().getSimpleName());
@@ -842,43 +874,6 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ manual city settings (MENU key)
 
-    private GradientDrawable roundedBg(int color, float radiusDp, float strokeWidthDp, int strokeColor) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.RECTANGLE);
-        d.setColor(color);
-        d.setCornerRadius(Ui.dp(this, radiusDp));
-        if (strokeWidthDp > 0) d.setStroke(dpi(strokeWidthDp), strokeColor);
-        return d;
-    }
-
-    private StateListDrawable fieldBackground() {
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, roundedBg(0x2EFFFFFF, 12f, 1.2f, 0xB3FFFFFF));
-        s.addState(new int[]{}, roundedBg(0x14FFFFFF, 12f, 1f, 0x22FFFFFF));
-        return s;
-    }
-
-    private TextView makeButton(String label, final Runnable action) {
-        TextView b = new TextView(this);
-        b.setText(label);
-        b.setTextColor(0xFFFFFFFF);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        b.setTypeface(Ui.MEDIUM);
-        b.setGravity(Gravity.CENTER);
-        b.setIncludeFontPadding(false);
-        b.setPadding(dpi(22f), dpi(13f), dpi(22f), dpi(13f));
-        b.setFocusable(true);
-        b.setClickable(true);
-        b.setBackground(fieldBackground());
-        b.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                action.run();
-            }
-        });
-        return b;
-    }
-
     private void showSettings() {
         if (settingsVisible) return;
         settingsVisible = true;
@@ -890,8 +885,7 @@ public final class MainActivity extends Activity {
 
         // Static aurora backdrop in the palette of the app behind: same tone as home,
         // rendered once (no animation, no timers) so the page feels part of the launcher.
-        AppEntry cur = mode == MODE_GRID && selectedGrid < allApps.size()
-                ? details(allApps.get(selectedGrid)) : currentHomeEntry();
+        AppEntry cur = mode == MODE_GRID ? gridEntry() : currentHomeEntry();
         int mainColor = cur != null ? cur.mainColor : 0xFF2A2A33;
         int accentColor = cur != null ? cur.accentColor : 0xFF3F3F4D;
         StaticAuroraView backdrop = new StaticAuroraView(this);
@@ -905,7 +899,7 @@ public final class MainActivity extends Activity {
         // One rounded glass card: same corner language and white typography as home.
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(roundedBg(0xB80B0E16, 26f, 1f, 0x24FFFFFF));
+        panel.setBackground(panels.roundedBg(0xB80B0E16, 26f, 1f, 0x24FFFFFF));
         panel.setPadding(dpi(40f), dpi(22f), dpi(40f), dpi(16f));
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(dpi(780f),
                 FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -941,7 +935,7 @@ public final class MainActivity extends Activity {
         settingsEdit.setInputType(InputType.TYPE_CLASS_TEXT);
         settingsEdit.setImeOptions(EditorInfo.IME_ACTION_DONE);
         settingsEdit.setPadding(dpi(18f), dpi(12f), dpi(18f), dpi(12f));
-        settingsEdit.setBackground(fieldBackground());
+        settingsEdit.setBackground(panels.fieldBackground());
         settingsEdit.setSelectAllOnFocus(true);
         settingsEdit.setText(weatherRepo.manualCity());
         LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
@@ -988,7 +982,7 @@ public final class MainActivity extends Activity {
         btnRowLp.topMargin = dpi(12f);
         panel.addView(buttons, btnRowLp);
 
-        TextView save = makeButton("保存城市", new Runnable() {
+        TextView save = panels.makeButton("保存城市", new Runnable() {
             @Override
             public void run() {
                 submitCity();
@@ -996,7 +990,7 @@ public final class MainActivity extends Activity {
         });
         buttons.addView(save);
 
-        TextView auto = makeButton("IP 自动定位", new Runnable() {
+        TextView auto = panels.makeButton("IP 自动定位", new Runnable() {
             @Override
             public void run() {
                 settingsStatus.setText("正在恢复自动定位…");
@@ -1013,7 +1007,7 @@ public final class MainActivity extends Activity {
         autoLp.leftMargin = dpi(12f);
         buttons.addView(auto, autoLp);
 
-        TextView off = makeButton("关闭天气", new Runnable() {
+        TextView off = panels.makeButton("关闭天气", new Runnable() {
             @Override public void run() {
                 disableWeather();
             }
@@ -1022,7 +1016,7 @@ public final class MainActivity extends Activity {
         offLp.leftMargin = dpi(12f);
         buttons.addView(off, offLp);
 
-        TextView close = makeButton("完成", new Runnable() {
+        TextView close = panels.makeButton("完成", new Runnable() {
             @Override
             public void run() {
                 hideSettings();
@@ -1033,7 +1027,7 @@ public final class MainActivity extends Activity {
         buttons.addView(close, closeLp);
 
         TextView hint = new TextView(this);
-        hint.setText("按遥控器菜单键打开本页 · 方向键移动焦点 · OK 确认 · 返回键关闭");
+        hint.setText("天气 Open-Meteo · 地名 © OpenStreetMap contributors / GeoNames · 定位 ipwho.is");
         hint.setTextColor(0x80FFFFFF);
         hint.setTypeface(Ui.REGULAR);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
@@ -1093,7 +1087,7 @@ public final class MainActivity extends Activity {
         soundToggleView.setPadding(dpi(18f), dpi(13f), dpi(18f), dpi(13f));
         soundToggleView.setFocusable(true);
         soundToggleView.setClickable(true);
-        soundToggleView.setBackground(fieldBackground());
+        soundToggleView.setBackground(panels.fieldBackground());
         soundToggleView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1117,7 +1111,7 @@ public final class MainActivity extends Activity {
         autoRotateToggleView.setPadding(dpi(18f), dpi(13f), dpi(18f), dpi(13f));
         autoRotateToggleView.setFocusable(true);
         autoRotateToggleView.setClickable(true);
-        autoRotateToggleView.setBackground(fieldBackground());
+        autoRotateToggleView.setBackground(panels.fieldBackground());
         autoRotateToggleView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1148,7 +1142,7 @@ public final class MainActivity extends Activity {
         bootIntroToggleView.setPadding(dpi(18f), dpi(11f), dpi(18f), dpi(11f));
         bootIntroToggleView.setFocusable(true);
         bootIntroToggleView.setClickable(true);
-        bootIntroToggleView.setBackground(fieldBackground());
+        bootIntroToggleView.setBackground(panels.fieldBackground());
         bootIntroToggleView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1161,7 +1155,26 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams bootLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dpi(44f));
         bootLp.topMargin = dpi(6f);
-        panel.addView(bootIntroToggleView, bootLp);
+        LinearLayout bootRow = new LinearLayout(this);
+        panel.addView(bootRow, bootLp);
+        bootRow.addView(bootIntroToggleView, new LinearLayout.LayoutParams(0, -1, 1));
+        final TextView autoStart = new TextView(this);
+        autoStart.setText(BootPolicy.enabled(this) ? "开机自动进入：开" : "开机自动进入：关");
+        autoStart.setTextColor(Color.WHITE);
+        autoStart.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        autoStart.setGravity(Gravity.CENTER);
+        autoStart.setFocusable(true);
+        autoStart.setBackground(panels.fieldBackground());
+        autoStart.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean enabled = !BootPolicy.enabled(MainActivity.this);
+                BootPolicy.setEnabled(MainActivity.this, enabled);
+                if (enabled) reenableBootReceiver();
+                autoStart.setText(enabled ? "开机自动进入：开" : "开机自动进入：关");
+                sfx.playSwitch();
+            }
+        });
+        bootRow.addView(autoStart, new LinearLayout.LayoutParams(0, -1, 1));
 
         dockEditView = new TextView(this);
         dockEditView.setText("Dock 应用（当前 " + dockPkgs().size() + " 个）· 点此选择");
@@ -1173,7 +1186,7 @@ public final class MainActivity extends Activity {
         dockEditView.setPadding(dpi(18f), dpi(11f), dpi(18f), dpi(11f));
         dockEditView.setFocusable(true);
         dockEditView.setClickable(true);
-        dockEditView.setBackground(fieldBackground());
+        dockEditView.setBackground(panels.fieldBackground());
         dockEditView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1187,168 +1200,31 @@ public final class MainActivity extends Activity {
         panel.addView(dockEditView, dockLp);
     }
 
-    /**
-     * Second-level panel: every launchable app on the TV with a checkbox-style row.
-     * Tapping a row toggles dock membership; the dock order is the order shown here.
-     * Works for any package, curated or not - the launcher is not tied to a brand list.
-     */
     private void showDockPicker() {
         if (!settingsVisible || dockPickerOverlay != null) return;
-        Map<String, String> candidates = loadLaunchableApps();
+        final Map<String, String> candidates = loadLaunchableApps();
         if (candidates.isEmpty()) return;
-
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xCC04050B);
-        overlay.setClickable(true);
-        overlay.setFocusable(false);
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(roundedBg(0xB80B0E16, 26f, 1f, 0x24FFFFFF));
-        panel.setPadding(dpi(34f), dpi(20f), dpi(34f), dpi(16f));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dpi(720f),
-                FrameLayout.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.CENTER;
-
-        TextView title = new TextView(this);
-        title.setText("Dock 应用");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTypeface(Ui.BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
-        title.setIncludeFontPadding(false);
-        panel.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText("勾选的应用会出现在首页图标栏 · 顺序即列表顺序 · 未安装的自动跳过");
-        sub.setTextColor(0xB3FFFFFF);
-        sub.setTypeface(Ui.REGULAR);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        sub.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams subLp = wrap();
-        subLp.topMargin = dpi(6f);
-        subLp.bottomMargin = dpi(8f);
-        panel.addView(sub, subLp);
-
-        final Set<String> current = new HashSet<>(dockPkgs());
-        final List<TextView> rows = new ArrayList<>();
-
-        // The list is scrollable: any TV can carry dozens of apps, and the panel must
-        // never push its buttons off the bottom of a 1080p screen.
-        ScrollView scroller = new ScrollView(this);
-        scroller.setVerticalScrollBarEnabled(false);
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroller.addView(list);
-
-        for (Map.Entry<String, String> candidate : candidates.entrySet()) {
-            final String pkg = candidate.getKey();
-            final String name = candidate.getValue();
-            final TextView row = new TextView(this);
-            final boolean on = current.contains(pkg);
-            row.setText((on ? "✓  " : "     ") + name);
-            row.setTextColor(on ? 0xFFFFFFFF : 0xB3FFFFFF);
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-            row.setTypeface(Ui.MEDIUM);
-            row.setIncludeFontPadding(false);
-            row.setPadding(dpi(14f), dpi(9f), dpi(14f), dpi(9f));
-            row.setId(View.generateViewId());
-            row.setFocusable(true);
-            row.setClickable(true);
-            row.setBackground(fieldBackground());
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (current.contains(pkg)) {
-                        current.remove(pkg);
-                    } else {
-                        current.add(pkg);
-                    }
-                    final boolean nowOn = current.contains(pkg);
-                    row.setText((nowOn ? "✓  " : "     ") + name);
-                    row.setTextColor(nowOn ? 0xFFFFFFFF : 0xB3FFFFFF);
-                    sfx.playSwitch();
-                }
-            });
-            row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                @Override
-                public void onFocusChange(View v, boolean hasFocus) {
-                    if (hasFocus) scroller.smoothScrollTo(0, Math.max(0, v.getTop() - dpi(30f)));
-                }
-            });
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dpi(40f));
-            rowLp.topMargin = dpi(4f);
-            list.addView(row, rowLp);
-            rows.add(row);
-        }
-        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dpi(290f));
-        scLp.topMargin = dpi(4f);
-        panel.addView(scroller, scLp);
-
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams btnLp = wrap();
-        btnLp.topMargin = dpi(12f);
-        panel.addView(buttons, btnLp);
-
-        TextView save = makeButton("保存", new Runnable() {
-            @Override
-            public void run() {
-                DockPreferences.save(prefs, candidates.keySet(), current);
-                dismissDockPicker();
-                reloadApps();
-                refreshDockRow();
-            }
-        });
-        buttons.addView(save);
-
-        TextView reset = makeButton("恢复推荐", new Runnable() {
-            @Override
-            public void run() {
-                DockPreferences.reset(prefs);
-                dismissDockPicker();
-                reloadApps();
-                refreshDockRow();
-            }
-        });
-        LinearLayout.LayoutParams resetLp = wrap();
-        resetLp.leftMargin = dpi(12f);
-        buttons.addView(reset, resetLp);
-
-        TextView cancel = makeButton("取消", new Runnable() {
-            @Override
-            public void run() {
-                dismissDockPicker();
-            }
-        });
-        LinearLayout.LayoutParams cancelLp = wrap();
-        cancelLp.leftMargin = dpi(12f);
-        buttons.addView(cancel, cancelLp);
-
-        overlay.addView(panel, lp);
-        dockPickerOverlay = overlay;
         settingsOverlay.setDescendantFocusability(FrameLayout.FOCUS_BLOCK_DESCENDANTS);
-        settingsOverlay.setFocusable(false);
         settingsOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        rootView.addView(overlay, match());
-        // Focus must never escape a modal: on a remote there is no pointer to steer back,
-        // and the home tiles underneath would steal the OK press. Pin the last row to the
-        // button row, the buttons back up to the last row, and the first row's "up" to the
-        // first button, so the panel behaves like one closed loop.
-        if (!rows.isEmpty()) {
-            TextView firstRow = rows.get(0);
-            TextView lastRow = rows.get(rows.size() - 1);
-            TextView[] btns = {save, reset, cancel};
-            for (TextView b : btns) {
-                if (b.getId() == View.NO_ID) b.setId(View.generateViewId());
-                b.setNextFocusUpId(lastRow.getId());
-                b.setNextFocusDownId(firstRow.getId());
+        dockPickerOverlay = DockPicker.create(panels, candidates, dockPkgs(), new DockPicker.Listener() {
+            @Override public void toggle() { sfx.playSwitch(); }
+            @Override public void cancel() { dismissDockPicker(); }
+            @Override public void save(Set<String> checked) {
+                DockPreferences.save(prefs, candidates.keySet(), checked);
+                applyDockChanges();
             }
-            lastRow.setNextFocusDownId(save.getId());
-            firstRow.setNextFocusUpId(save.getId());
-            firstRow.requestFocus();
-        }
+            @Override public void reset() {
+                DockPreferences.reset(prefs);
+                applyDockChanges();
+            }
+        });
+        rootView.addView(dockPickerOverlay, match());
+    }
+
+    private void applyDockChanges() {
+        dismissDockPicker();
+        reloadApps();
+        refreshDockRow();
     }
 
     /** Only retain package names and labels. Keep curated order, then PackageManager order. */
@@ -1547,7 +1423,8 @@ public final class MainActivity extends Activity {
             }
             return super.dispatchKeyEvent(event);
         }
-        if (kc == KeyEvent.KEYCODE_MENU || kc == KeyEvent.KEYCODE_SETTINGS) {
+        if (kc == KeyEvent.KEYCODE_MENU || kc == KeyEvent.KEYCODE_SETTINGS
+                || (mode == MODE_HOME && kc == KeyEvent.KEYCODE_DPAD_DOWN)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 handler.removeCallbacks(autoRotateTick);
                 autoRotateActive = false;
@@ -1578,8 +1455,6 @@ public final class MainActivity extends Activity {
                     return true;
                 case KeyEvent.KEYCODE_DPAD_UP:
                     if (!repeat) enterAllApps();
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_DOWN:
                     return true;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER:
@@ -1612,7 +1487,7 @@ public final class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_NUMPAD_ENTER:
                 case KeyEvent.KEYCODE_BUTTON_A:
                     if (!repeat && selectedGrid >= 0 && selectedGrid < allApps.size()) {
-                        launchEntry(details(allApps.get(selectedGrid)));
+                        launchEntry(gridEntry());
                     }
                     return true;
                 case KeyEvent.KEYCODE_BACK:
@@ -1686,6 +1561,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        BootPolicy.finish(this);
         resumed = true;
         aurora.resume();
         if (launching) {

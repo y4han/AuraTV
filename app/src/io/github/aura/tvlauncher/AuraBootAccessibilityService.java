@@ -1,7 +1,6 @@
 package io.github.aura.tvlauncher;
 
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.util.Log;
@@ -9,27 +8,14 @@ import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import java.util.ArrayList;
 
-/**
- * Two jobs, both lightweight and reversible:
- *  1) Boot hand-off: Hisense firmware always starts LiveTV before any third-party HOME
- *     app. During the first 20 s after boot this service watches for that LiveTV window
- *     and brings Aura to the front immediately. It fires once per boot only, so manually
- *     opening HDMI / LiveTV later is never affected.
- *  2) Global key tones: the stock key-tone provider (com.hisense.business.ad, kept
- *     disabled to block shopping ads) no longer supplies sounds, so this service plays
- *     Aura's own Apple TV cues for D-pad / OK / Back in every other app (settings, video
- *     apps ...). Inside Aura itself it stays silent because the launcher plays its own
- *     cues. Key events are never consumed - only listened to.
- */
+/** Optional boot hand-off and global key sounds. Key events always pass through. */
 public final class AuraBootAccessibilityService extends AccessibilityService {
     private static final String TAG = "AuraTV";
     /** Resolved at runtime so one code base can be built under any applicationId. */
     private String ownPkg = "";
-    private static final long BOOT_WINDOW_MS = 90000L;
-
-    private boolean done;
-    private long lastHandoffMs;
-    private int handoffAttempts;
+    private final Runnable verify = new Runnable() {
+        @Override public void run() { verifyHandoff(); }
+    };
     private final android.os.Handler handler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private Sfx sfx;
@@ -44,30 +30,19 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         ownPkg = getPackageName();
-        try {
-            AccessibilityServiceInfo info = getServiceInfo();
-            info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
-            info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                    | AccessibilityEvent.TYPE_VIEW_FOCUSED
-                    | AccessibilityEvent.TYPE_VIEW_CLICKED
-                    | AccessibilityEvent.TYPE_VIEW_SELECTED;
-            info.packageNames = null;
-            setServiceInfo(info);
-        } catch (Throwable t) {
-            Log.w(TAG, "a11y config failed: " + t.getClass().getSimpleName());
-        }
-        // The stock Hisense key-tone provider lives inside the disabled AD packages, so
-        // nothing plays system-wide once they are off (see Sfx.java). This service now
-        // supplies the very same 喜上眉梢 tones to every other app as well.
+        // The event and key subscriptions live in accessibility_service.xml.
         try {
             if (sfx == null) sfx = new Sfx(this);
         } catch (Throwable t) {
             Log.w(TAG, "sfx init failed: " + t.getClass().getSimpleName());
             sfx = null;
         }
-        if (!done && SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) {
-            handoff();
-        }
+        handoff();
+    }
+
+    private void stopHandoff() {
+        BootPolicy.finish(this);
+        handler.removeCallbacks(verify);
     }
 
     @Override
@@ -75,12 +50,9 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         if (event == null) return;
         CharSequence pkg = event.getPackageName();
         if (pkg != null && pkg.length() > 0) foregroundPkg = pkg.toString();
-        if (!done && SystemClock.elapsedRealtime() <= BOOT_WINDOW_MS
-                && pkg != null && pkg.length() > 0
-                && !ownPkg.equals(foregroundPkg)
-                && foregroundPkg.indexOf("inputmethod") < 0) {
-            handoff();
-        }
+        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED
+                || (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && ownPkg.equals(foregroundPkg))) stopHandoff();
 
         // Global key tones for every other app. This firmware does not deliver filtered
         // key events, so cues are derived from the accessibility events every app emits:
@@ -141,6 +113,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
     /** Optional listen-only key hook; some firmware never delivers filtered keys. */
     @Override
     public boolean onKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) stopHandoff();
         if (event == null || sfx == null || !sfx.isEnabled()) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) return false;
         if (ownPkg.equals(foregroundPkg)) return false;
@@ -183,16 +156,10 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
     }
 
     private void handoff() {
-        if (done) return;
-        long now = SystemClock.elapsedRealtime();
-        if (now > BOOT_WINDOW_MS || handoffAttempts >= 40) {
-            done = true;
-            return;
-        }
-        if (now - lastHandoffMs < 1500L) return;
-        lastHandoffMs = now;
-        handoffAttempts++;
-        Log.i(TAG, "boot a11y attempt=" + handoffAttempts);
+        handler.removeCallbacks(verify);
+        if (!BootPolicy.pending(this)) return;
+        handler.postDelayed(verify, 2000L);
+        if (!BootPolicy.claim(this)) return;
         try {
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -203,40 +170,22 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         } catch (Throwable t) {
             Log.w(TAG, "boot a11y handoff failed (will retry): " + t.getClass().getSimpleName());
         }
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                verifyHandoff();
-            }
-        }, 2000L);
     }
 
     private void verifyHandoff() {
-        if (done) return;
-        String current = foregroundPkg;
-        try {
-            android.view.accessibility.AccessibilityNodeInfo root = getRootInActiveWindow();
-            if (root != null) {
-                CharSequence p = root.getPackageName();
-                if (p != null && p.length() > 0) current = p.toString();
-                root.recycle();
-            }
-        } catch (Throwable ignored) { }
-        if (ownPkg.equals(current)) {
-            done = true;
-            Log.i(TAG, "boot a11y: Aura foreground confirmed, handoff complete");
-        } else if (SystemClock.elapsedRealtime() <= BOOT_WINDOW_MS) {
-            handoff();
-        }
+        if (!BootPolicy.pending(this)) return;
+        // MainActivity.onResume marks completion even without window events.
+        handoff();
     }
 
     @Override
     public void onInterrupt() {
-        // nothing to undo
+        stopHandoff();
     }
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacks(verify);
         if (sfx != null) {
             try { sfx.release(); } catch (Throwable ignored) { }
             sfx = null;

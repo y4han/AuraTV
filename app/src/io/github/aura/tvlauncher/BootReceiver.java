@@ -28,12 +28,14 @@ public class BootReceiver extends BroadcastReceiver {
             int user = intent.getIntExtra("android.intent.extra.user_handle", 0);
             if (user != 0) return;
         }
+        if (!BootPolicy.pending(context)) return;
         final PendingResult pending = goAsync();
         // Give the firmware a moment to settle its own post-boot activities first.
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
             public void run() {
                 try {
+                    if (!BootPolicy.claim(context)) return;
                     Intent i = new Intent(context, MainActivity.class);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                             | Intent.FLAG_ACTIVITY_CLEAR_TOP

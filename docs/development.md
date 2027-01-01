@@ -1,0 +1,118 @@
+# 构建与开发
+
+[返回首页](../README.md) · [安装到电视](installation.md) · [多包名与覆盖升级](#多包名与覆盖升级) · [本地诊断](#本地诊断) · [源码导览](#源码导览)
+
+Aura TV 使用纯 Java 与 Android 原生 View。仓库中的 [构建脚本](../app/build_apk.sh) 直接调用 Android SDK 和 JDK，不需要 Gradle、Android Studio 或第三方运行库。`minSdkVersion` 为 26，`targetSdkVersion` 为 28。
+
+## 构建第一个 APK
+
+以下命令在仓库根目录的 Bash 中运行。建议从已验证的 Linux 环境开始，使用 JDK 21、Android SDK Platform 35、Build Tools 35.0.0 和 Python 3。脚本以 Java 8 源码级别编译，构建路径请避开空格。
+
+- `java`、`javac` 和 `keytool` 可从 `JAVA_HOME/bin` 或 `PATH` 找到。
+- 脚本调用 `python` 写入 DEX，请确认它指向 Python 3。另需 `sort -V` 和 `sha256sum`。
+- `ANDROID_HOME` 指向包含 `platforms/` 和 `build-tools/` 的 SDK 根目录。未设置时使用仓库内的 `toolchain/sdk/`。脚本按版本排序，分别使用两个目录中的最高版本。
+- Windows 路径适配面向 Git Bash、MSYS2 和 Cygwin。本次构建未在 Windows 上验证。
+
+```bash
+# 先将 ANDROID_HOME 设为本机 SDK 根目录，或将 SDK 放在 toolchain/sdk/
+python --version
+./app/build_apk.sh
+```
+
+默认输出为 `app/dist/AuraTV-1.0.apk`。脚本会打印应用包名、版本、签名验证结果和文件 SHA-256。安装步骤见[首次启动](installation.md#安装与首次启动)。
+
+| 步骤 | 脚本做了什么 |
+| --- | --- |
+| `aapt2 compile` 与 `aapt2 link` | 编译资源，生成 `R.java`，写入安装包名和版本 |
+| `javac` 与 `d8` | 编译 Java 源码，生成 `classes.dex` |
+| Python 与 `zipalign` | 把 DEX 写入 APK，执行四字节对齐 |
+| `apksigner` 与 `aapt2 dump badging` | 签名、验签，核对成品包名和版本 |
+
+## 多包名与覆盖升级
+
+**希望与现有桌面并存**时，使用新的 `APP_ID`。下面的示例会生成独立安装的 `app/dist/AuraTV-test.apk`。两个副本的设置互相独立，开机时也可能分别启动。
+
+```bash
+APP_ID=com.example.auratv.test OUT_NAME=AuraTV-test ./app/build_apk.sh
+```
+
+**希望覆盖已有安装**时，先核对旧包的安装包名、版本码与签名证书。以下示例演示如何升级刚才的测试包，默认沿用同一工作目录中的调试密钥。
+
+```bash
+APP_ID=com.example.auratv.test VERSION_CODE=2 VERSION_NAME=1.1 \
+  OUT_NAME=AuraTV-test-1.1 ./app/build_apk.sh
+```
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `APP_ID` | `io.github.aura.tvlauncher` | 安装包名。覆盖安装时与旧版一致 |
+| `VERSION_CODE` | `1` | 正整数。升级时建议递增，不可低于旧版 |
+| `VERSION_NAME` | `1.0` | 面向用户的版本名 |
+| `OUT_NAME` | `AuraTV-1.0` | 输出文件名，不含扩展名。版本名变化时需单独设置 |
+| `KEYSTORE` | `app/keys/aura-debug.keystore` | 本机密钥库位置，注意下方的签名限制 |
+| `AURA_DIAGNOSTICS` | `0` | 设为 `1` 启用诊断，文件名自动追加 `-diagnostic` |
+
+Java 类包名固定为 `io.github.aura.tvlauncher`。脚本通过 `aapt2 link --rename-manifest-package` 改写安装包名。例如，独立测试包的主界面组件写作 `com.example.auratv.test/io.github.aura.tvlauncher.MainActivity`。
+
+### 签名与版本核对
+
+脚本首次构建时会生成本机调试密钥。**请勿将调试密钥用于正式发布。** 脚本使用固定的调试别名和口令，单独指定 `KEYSTORE` 不能适配任意密钥。若指定路径不存在，脚本会生成一把新调试密钥。需要沿用已有密钥时，先检查文件是否存在并确认别名和口令兼容。
+
+核对上面的两个示例 APK 时，将 `BT` 指向实际使用的 Build Tools 目录。比较两次输出的包名和签名证书 SHA-256，并确认新版版本码更高。
+
+```bash
+BT="${ANDROID_HOME:-$PWD/toolchain/sdk}/build-tools/35.0.0"
+for APK in app/dist/AuraTV-test.apk app/dist/AuraTV-test-1.1.apk; do
+  "$BT/aapt2" dump badging "$APK" | sed -n '1p'
+  java -jar "$BT/lib/apksigner.jar" verify --print-certs "$APK"
+  sha256sum "$APK"
+done
+```
+
+证书指纹用来核对签名身份。文件 SHA-256 用来核对同一个 APK 在传输前后是否一致，不同版本的文件摘要通常不同。请在仓库外安全备份已有签名密钥，升级冲突时不要先卸载旧版。
+
+## 本地诊断
+
+普通构建忽略 `set_city` 和 `force_intro`，也不记录单个应用的预览信息。诊断构建只用于隔离的测试设备，其他应用也可能通过 Intent 传入诊断参数。请勿公开分发诊断包。
+
+```bash
+PKG=io.github.aura.tvlauncher.localdiag
+APP_ID="$PKG" AURA_DIAGNOSTICS=1 OUT_NAME=AuraTV-local ./app/build_apk.sh
+adb install -r app/dist/AuraTV-local-diagnostic.apk
+MAIN="$PKG/io.github.aura.tvlauncher.MainActivity"
+```
+
+在同一终端中按需运行以下命令。开机动画开关关闭时不会重播。天气关闭时，诊断参数不会重新开启天气。城市查询会请求地理编码服务，只使用公开测试地名。
+
+```bash
+adb shell am start -n "$MAIN" --ez force_intro true
+read -r -p "测试城市（中文或英文字母） " TEST_CITY
+if [[ "$TEST_CITY" =~ ^[[:alpha:]]+$ ]]; then
+  adb shell am start -n "$MAIN" --es set_city "$TEST_CITY"
+fi
+adb logcat -s AuraTV:I
+```
+
+预览诊断日志只包含取色来源和横幅状态，例如 `preview src=preset banner=true`。`preset` 表示预设颜色，`icon` 表示图标取色，`fallback` 表示默认配色。`banner=true` 表示加载到了可用横幅，但内置品牌卡的显示优先级更高。
+
+## 源码导览
+
+| 从哪里开始 | 实现要点 |
+| --- | --- |
+| [MainActivity](../app/src/io/github/aura/tvlauncher/MainActivity.java) | 首页与网格切换、按键分发、设置面板、生命周期和待机轮换 |
+| [AppCatalog](../app/src/io/github/aura/tvlauncher/AppCatalog.java) · [DockPreferences](../app/src/io/github/aura/tvlauncher/DockPreferences.java) | 合并电视与普通启动入口，按包名去重。兼容旧版勾选集合并单独保存顺序 |
+| [AppPages](../app/src/io/github/aura/tvlauncher/AppPages.java) · [DockView](../app/src/io/github/aura/tvlauncher/DockView.java) · [AllAppsView](../app/src/io/github/aura/tvlauncher/AllAppsView.java) | 计算网格分页、焦点位置和常用栏可见范围 |
+| [AppTile](../app/src/io/github/aura/tvlauncher/AppTile.java) · [TileLoader](../app/src/io/github/aura/tvlauncher/TileLoader.java) | 按需加载可见图标，离开前台时暂停任务并忽略过期结果 |
+| [AppEntry](../app/src/io/github/aura/tvlauncher/AppEntry.java) · [IconArt](../app/src/io/github/aura/tvlauncher/IconArt.java) · [FocusPreviewView](../app/src/io/github/aura/tvlauncher/FocusPreviewView.java) | 先找内置品牌卡，再取应用横幅，最后尝试合成 640 × 360 预览图 |
+| [BrandPalette](../app/src/io/github/aura/tvlauncher/BrandPalette.java) · [AuroraBackdropView](../app/src/io/github/aura/tvlauncher/AuroraBackdropView.java) | 优先使用预设配色。需要取色时采样 48 × 48 图标，按 24 个色相区间加权。极光在 480 × 270 缓冲区绘制，目标间隔 41 毫秒 |
+| [WeatherRepository](../app/src/io/github/aura/tvlauncher/WeatherRepository.java) · [WeatherIconView](../app/src/io/github/aura/tvlauncher/WeatherIconView.java) | 城市解析、IP 定位、天气请求和本机缓存。天气图标在本地绘制 |
+| [BootReceiver](../app/src/io/github/aura/tvlauncher/BootReceiver.java) · [BootIntroView](../app/src/io/github/aura/tvlauncher/BootIntroView.java) | 开机广播与入场动画，动画开关仅控制播放 |
+| [AuraBootAccessibilityService](../app/src/io/github/aura/tvlauncher/AuraBootAccessibilityService.java) · [Sfx](../app/src/io/github/aura/tvlauncher/Sfx.java) | 开机切回桌面、全局按键音、音效去重以及共用开关 |
+
+### 改动后如何验证
+
+1. 分别用默认包名和独立包名构建，检查产物的包名、版本、签名和大小。确认 `minSdkVersion` 仍为 26、`targetSdkVersion` 仍为 28。
+2. 在测试设备上保存常用栏、手动城市和按键音状态，使用相同包名与密钥覆盖安装，检查这三项以及 HOME 和无障碍绑定。
+3. 验证空常用栏、超过一页的应用列表、最后一行不满四个图标、安装或移除应用后返回桌面等场景。
+4. 关闭天气并重启，确认天气仍隐藏且无后续天气请求。手动城市模式下不应发起 IP 定位。
+5. 在目标电视上多次进入视频应用后按 HOME，观察焦点和预览恢复。比较相同场景下的 `dumpsys meminfo` 与 `dumpsys gfxinfo`，分别记录内存和卡顿帧。渲染定时器的目标间隔不能代替真机帧率。

@@ -49,14 +49,15 @@ APP_ID=com.example.auratv.test VERSION_CODE=2 VERSION_NAME=1.1 \
 | `VERSION_CODE` | `1` | 正整数。升级时建议递增，不可低于旧版 |
 | `VERSION_NAME` | `1.0` | 面向用户的版本名 |
 | `OUT_NAME` | `AuraTV-1.0` | 输出文件名，不含扩展名。版本名变化时需单独设置 |
-| `KEYSTORE` | `app/keys/aura-debug.keystore` | 本机密钥库位置，注意下方的签名限制 |
+| `KEYSTORE` | `app/keys/aura-debug.keystore` | 指定已有密钥库时，文件必须存在且可读 |
+| `AURA_SIGNING` | `debug` | 设置为 `release` 后启用正式签名核对 |
 | `AURA_DIAGNOSTICS` | `0` | 设为 `1` 启用诊断，文件名自动追加 `-diagnostic` |
 
 Java 类包名固定为 `io.github.aura.tvlauncher`。脚本通过 `aapt2 link --rename-manifest-package` 改写安装包名。例如，独立测试包的主界面组件写作 `com.example.auratv.test/io.github.aura.tvlauncher.MainActivity`。
 
 ### 签名与版本核对
 
-脚本首次构建时会生成本机调试密钥。**请勿将调试密钥用于正式发布。** 脚本使用固定的调试别名和口令，单独指定 `KEYSTORE` 不能适配任意密钥。若指定路径不存在，脚本会生成一把新调试密钥。需要沿用已有密钥时，先检查文件是否存在并确认别名和口令兼容。
+仅在默认调试模式且未指定 `KEYSTORE` 时，脚本会按需生成本机调试密钥。显式传入不存在的路径会停止构建。既有调试安装可沿用原调试密钥和原安装包名升级。**请勿将调试密钥用于正式发布。** 正式模式拒绝诊断构建和默认调试别名，要求指定已有密钥库、别名、口令及预期证书指纹。
 
 核对上面的两个示例 APK 时，将 `BT` 指向实际使用的 Build Tools 目录。比较两次输出的包名和签名证书 SHA-256，并确认新版版本码更高。
 
@@ -70,6 +71,36 @@ done
 ```
 
 证书指纹用来核对签名身份。文件 SHA-256 用来核对同一个 APK 在传输前后是否一致，不同版本的文件摘要通常不同。请在仓库外安全备份已有签名密钥，升级冲突时不要先卸载旧版。
+
+### 使用已有正式签名
+
+先从可信的旧 APK 核对包名、最高版本码和签名证书指纹。首次发布时应在受控环境中创建、备份密钥并独立核准证书指纹。密钥库放在仓库外。调试密钥和正式密钥不同，不能靠修改版本码让两者互相覆盖。
+
+在本地 Bash 中运行下面的命令。口令通过隐藏输入读取，子 shell 退出后变量随之释放。签名证书指纹请使用 `apksigner verify --print-certs` 输出的 64 位证书 SHA-256，不含冒号。签名与版本核对通过后才会将新 APK 移入输出位置。构建失败时不要发布目录中残留的旧 APK。
+
+```bash
+(
+  set +x
+  set -eu
+  export AURA_SIGNING=release
+  read -r -p "安装包名 " APP_ID
+  read -r -p "版本码 " VERSION_CODE
+  read -r -p "版本名 " VERSION_NAME
+  read -r -p "密钥库绝对路径 " KEYSTORE
+  read -r -p "私钥别名 " AURA_KEY_ALIAS
+  read -r -p "预期证书 SHA-256 " AURA_CERT_SHA256
+  : "${APP_ID:?}" "${VERSION_CODE:?}" "${VERSION_NAME:?}"
+  read -r -s -p "密钥库口令 " AURA_STORE_PASS
+  echo
+  read -r -s -p "私钥口令（与库口令相同可留空） " AURA_KEY_PASS
+  echo
+  export APP_ID VERSION_CODE VERSION_NAME KEYSTORE AURA_KEY_ALIAS
+  export AURA_CERT_SHA256 AURA_STORE_PASS AURA_KEY_PASS
+  OUT_NAME="AuraTV-$VERSION_NAME-release" ./app/build_apk.sh
+)
+```
+
+不要把口令、环境变量转储、签名文件或未脱敏日志放进工单。用 `bash tests/signing.sh` 可在临时目录生成一次性测试密钥，检查签名路径、错误口令、错误指纹和诊断包拒绝逻辑。测试密钥与 APK 均随测试清理。
 
 ## 本地诊断
 

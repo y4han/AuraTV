@@ -10,7 +10,7 @@
 #   ./build_apk.sh                                  # default applicationId
 #   APP_ID=com.example.aura ./build_apk.sh          # custom applicationId
 #   OUT_NAME=AuraTV-custom ./build_apk.sh           # custom output file name
-#   KEYSTORE=/path/to/my.keystore ./build_apk.sh    # sign with your own key
+#   AURA_SIGNING=release ... ./build_apk.sh         # see docs/development.md
 #
 # Environment:
 #   ANDROID_HOME  Android SDK root (default: ../toolchain/sdk next to this repo)
@@ -21,7 +21,15 @@
 #   build-tools/<version>/{aapt2,zipalign,lib/d8.jar,lib/apksigner.jar}
 #   platforms/<version>/android.jar
 set -euo pipefail
+set +x
+# Keep passphrases out of tool arguments and unrelated child environments.
+export -n AURA_STORE_PASS AURA_KEY_PASS
 export MSYS_NO_PATHCONV=1
+
+fail_build() {
+  echo "!! $*" >&2
+  exit 1
+}
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJ="$HERE"
@@ -44,11 +52,41 @@ case "${AURA_DIAGNOSTICS:-0}" in
      echo "!! Local diagnostics enabled: external intents and app logs. Do not distribute." >&2 ;;
   *) echo "!! AURA_DIAGNOSTICS must be 0 or 1" >&2; exit 1 ;;
 esac
-OUT_NAME="${OUT_NAME:-AuraTV-1.0}"
-if [ "$DIAGNOSTICS" = true ]; then OUT_NAME="$OUT_NAME-diagnostic"; fi
 VERSION_CODE="${VERSION_CODE:-1}"
 VERSION_NAME="${VERSION_NAME:-1.0}"
-KEYSTORE="${KEYSTORE:-$PROJ/keys/aura-debug.keystore}"
+SIGNING="${AURA_SIGNING-debug}"
+GENERATE_DEBUG=false
+case "$SIGNING" in
+  debug)
+    if [[ -n "${AURA_CERT_SHA256+x}${AURA_KEY_ALIAS+x}${AURA_STORE_PASS+x}${AURA_KEY_PASS+x}" ]]; then
+      fail_build "Release settings require explicit AURA_SIGNING=release"
+    fi
+    if [[ -z "${KEYSTORE+x}" ]]; then
+      KEYSTORE="$PROJ/keys/aura-debug.keystore"
+      GENERATE_DEBUG=true
+    fi
+    AURA_KEY_ALIAS=androiddebugkey
+    AURA_STORE_PASS=android
+    AURA_KEY_PASS=android
+    OUT_NAME="${OUT_NAME:-AuraTV-1.0}"
+    ;;
+  release)
+    [[ "$DIAGNOSTICS" == false ]] || fail_build "Cannot sign a diagnostic APK for release"
+    [[ -n "${KEYSTORE:-}" && -n "${AURA_KEY_ALIAS:-}" && -n "${AURA_STORE_PASS:-}" ]] ||
+      fail_build "Release requires KEYSTORE, AURA_KEY_ALIAS and AURA_STORE_PASS"
+    [[ "${AURA_KEY_ALIAS,,}" != androiddebugkey ]] || fail_build "Debug alias rejected"
+    [[ "${AURA_CERT_SHA256:-}" =~ ^[[:xdigit:]]{64}$ ]] || fail_build "Expected AURA_CERT_SHA256 (64 hex digits)"
+    AURA_CERT_SHA256="${AURA_CERT_SHA256,,}"
+    AURA_KEY_PASS="${AURA_KEY_PASS:-$AURA_STORE_PASS}"
+    OUT_NAME="${OUT_NAME:-AuraTV-$VERSION_NAME-release}"
+    ;;
+  *) fail_build "AURA_SIGNING must be debug or release" ;;
+esac
+if [[ "$GENERATE_DEBUG" == false && ( ! -f "$KEYSTORE" || ! -r "$KEYSTORE" ) ]]; then
+  fail_build "Explicit KEYSTORE must be an existing readable file"
+fi
+[[ "$OUT_NAME" != */* && "$OUT_NAME" != *\\* ]] || fail_build "OUT_NAME must be a filename"
+if [ "$DIAGNOSTICS" = true ]; then OUT_NAME="$OUT_NAME-diagnostic"; fi
 
 if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] || (( VERSION_CODE > 2147483647 )); then
   echo "!! VERSION_CODE must be a positive 32-bit decimal integer" >&2
@@ -81,8 +119,16 @@ else
   KEYTOOL="$(command -v keytool)"
 fi
 
+if [[ "$SIGNING" == release ]]; then
+  # Compare with a separately trusted fingerprint before signing anything.
+  PIN="$(AURA_STORE_PASS="$AURA_STORE_PASS" "$KEYTOOL" -exportcert \
+    -keystore "$KEYSTORE" -alias "$AURA_KEY_ALIAS" -storepass:env AURA_STORE_PASS \
+    | sha256sum | cut -d ' ' -f1)" || fail_build "Cannot read the signing certificate"
+  [[ "$PIN" == "$AURA_CERT_SHA256" ]] || fail_build "Signing certificate mismatch"
+fi
 echo "== toolchain: $BT_NAME / $PLATFORM_NAME"
 echo "== applicationId: $APP_ID"
+echo "== signing mode: $SIGNING"
 rm -rf "$PROJ/build/gen" "$PROJ/build/classes" "$PROJ/build/dex"
 mkdir -p "$PROJ/build/gen" "$PROJ/build/classes" "$PROJ/build/dex" "$PROJ/dist"
 
@@ -133,8 +179,8 @@ PY
 echo "== zipalign"
 "$ZIPALIGN" -f 4 "$PROJ/build/unclasses.apk" "$PROJ/build/aligned.apk"
 
-if [ ! -f "$KEYSTORE" ]; then
-  echo "== create debug keystore at $KEYSTORE"
+if [[ "$GENERATE_DEBUG" == true && ! -e "$KEYSTORE" && ! -L "$KEYSTORE" ]]; then
+  echo "== create local debug keystore"
   mkdir -p "$(dirname "$KEYSTORE")"
   "$KEYTOOL" -genkeypair -v -keystore "$KEYSTORE" \
     -storepass android -alias androiddebugkey -keypass android \
@@ -144,19 +190,36 @@ fi
 
 echo "== apksigner"
 OUT="$PROJ/dist/$OUT_NAME.apk"
+STAGE="$(mktemp -d "$PROJ/dist/.sign-XXXXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+SIGNED="$STAGE/signed.apk"
+AURA_STORE_PASS="$AURA_STORE_PASS" AURA_KEY_PASS="$AURA_KEY_PASS" \
 "$JAVA" -jar "$APKSIGNER_JAR" sign \
-  --ks "$KEYSTORE" --ks-key-alias androiddebugkey \
-  --ks-pass pass:android --key-pass pass:android \
-  --out "$OUT" "$PROJ/build/aligned.apk"
-"$JAVA" -jar "$APKSIGNER_JAR" verify --verbose "$OUT" | head -8
+  --ks "$KEYSTORE" --ks-key-alias "$AURA_KEY_ALIAS" \
+  --ks-pass env:AURA_STORE_PASS --key-pass env:AURA_KEY_PASS \
+  --v4-signing-enabled false --out "$SIGNED" "$PROJ/build/aligned.apk"
+unset AURA_STORE_PASS AURA_KEY_PASS
+VERIFY="$("$JAVA" -jar "$APKSIGNER_JAR" verify --min-sdk-version 26 --verbose --print-certs "$SIGNED")"
+CERT="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$VERIFY")"
+[[ "$CERT" =~ ^[[:xdigit:]]{64}$ ]] || fail_build "Missing signer certificate"
+if [[ "$SIGNING" == release ]]; then
+  [[ "$CERT" == "$AURA_CERT_SHA256" ]] || fail_build "Final signer mismatch"
+  grep -qx 'Number of signers: 1' <<<"$VERIFY" || fail_build "Expected one signer"
+  if grep -qi '^Signer #1 certificate DN: .*CN=Android Debug' <<<"$VERIFY"; then
+    fail_build "Debug certificate rejected"
+  fi
+fi
+grep -E '^Verified using v[23] scheme|^Signer #1 certificate SHA-256 digest:' <<<"$VERIFY"
+"$ZIPALIGN" -c 4 "$SIGNED"
 
 echo "== badging"
-BADGING="$("$AAPT2" dump badging "$OUT")"
+BADGING="$("$AAPT2" dump badging "$SIGNED")"
 printf '%s\n' "$BADGING" | sed -n '1,6p'
 EXPECTED="package: name='$APP_ID' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'"
 if [[ "$BADGING" != "$EXPECTED"* ]]; then
   echo "!! APK package/version mismatch. Expected $EXPECTED" >&2
   exit 1
 fi
+mv -f "$SIGNED" "$OUT"
 ls -lh "$OUT"
 sha256sum "$OUT"

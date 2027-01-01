@@ -11,3 +11,4 @@ python3 "$v/picker.py"
 bash "$v/weather.sh" all
 python3 "$v/audio.py"
 python3 "$v/lifecycle.py"
+python3 "$v/boot.py"

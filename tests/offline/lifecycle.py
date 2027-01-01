@@ -6,6 +6,7 @@ def method(sig):
     return s[i:s.index('\n    }',i)+6]
 actions=s[s.index('    private final Runnable clockTick'):s.index('    /** Idle rotation:')]
 test="""import java.util.*;
+class BootPolicy {static void finish(Object c) {}}
 class Base {
  void onResume(){} void onPause(){} void onStop(){}
  void onTrimMemory(int l){} void onLowMemory(){}

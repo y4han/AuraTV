@@ -40,7 +40,7 @@ class SoundCheck {
  final String TAG="test"; Sfx sfx;String ownPkg="self",foregroundPkg="";boolean done;
  final long BOOT_WINDOW_MS=90000; long lastSound,keyEventUntil,quietUntil;
  ArrayList<String> windowStack=new ArrayList<>();
- int handoffs;void handoff(){handoffs++;}
+ int handoffs;void stopHandoff(){handoffs++;}
 """+events+"""
  void test(){
   Context context=new Context();
@@ -62,7 +62,7 @@ class SoundCheck {
   onAccessibilityEvent(new AccessibilityEvent("b",1));SystemClock.time+=500;
   onAccessibilityEvent(new AccessibilityEvent("a",1));assert !onKeyEvent(new KeyEvent())&&SoundPool.played==4;
   sfx.release();home.release();assert context.prefs.listeners.isEmpty();
-  System.out.println("PASS shared mute, stop, reconnect, handoff, both back-event orders, key pass-through and listener release");
+  System.out.println("PASS shared mute, stop, reconnect, handoff cancellation, both back-event orders, key pass-through and listener release");
  }
  public static void main(String[] args){new SoundCheck().test();}
 }"""

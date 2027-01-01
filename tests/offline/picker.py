@@ -5,6 +5,7 @@ root = Path("app/src/io/github/aura/tvlauncher")
 entry = (root / "AppEntry.java").read_text(encoding="utf-8")
 main = (root / "MainActivity.java").read_text(encoding="utf-8")
 picker = main[main.index("    private void showDockPicker()"):main.index("    private void weatherCallback")]
+picker += (root/"DockPicker.java").read_text()
 resolve = entry[entry.index("    static Launchable resolve"):entry.index("    static AppEntry load")]
 for token in ("AppEntry.load(", "loadBanner(", "IconArt.", "BrandPalette.", "brandRes("):
     assert token not in picker + resolve, token

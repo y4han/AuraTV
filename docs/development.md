@@ -102,6 +102,18 @@ done
 
 不要把口令、环境变量转储、签名文件或未脱敏日志放进工单。用 `bash tests/signing.sh` 可在临时目录生成一次性测试密钥，检查签名路径、错误口令、错误指纹和诊断包拒绝逻辑。测试密钥与 APK 均随测试清理。
 
+## 自动构建与回归
+
+向 `main` 推送、向 `main` 提交拉取请求或手动触发时，[Android build](https://github.com/y4han/AuraTV/actions/workflows/build.yml) 会在 Linux 上用 JDK 21、Android Platform 35 和 Build Tools 35.0.0 运行以下命令。
+
+```bash
+bash tests/ci.sh
+```
+
+完整检查需要第一个 APK 所用的本地工具。仅运行交互逻辑测试时，在仓库根目录执行 `bash tests/offline/run.sh`，只需 Bash、JDK 和 Python 3。测试中的 Android、JSON、网络和音频替身只在宿主机编译，部分检查会提取源码中的方法。它们不进入 APK，也不能代替电视上的声音、显示和性能验收。
+
+完整检查在临时目录中生成调试密钥和签名测试用密钥，构建默认包、独立包名和诊断包。检查内容包括 APK 对齐、v2/v3 签名、包名、版本、SDK、权限、诊断标记、资源内容和两种普通包的 DEX 一致性。结束后删除临时目录。工作流只读取仓库内容，不使用正式密钥，不上传 APK，也不自动发布 Release。不同运行使用不同测试证书，产物摘要仅用于对应的一次构建。
+
 ## 本地诊断
 
 普通构建忽略 `set_city` 和 `force_intro`，也不记录单个应用的预览信息。诊断构建只用于隔离的测试设备，其他应用也可能通过 Intent 传入诊断参数。请勿公开分发诊断包。

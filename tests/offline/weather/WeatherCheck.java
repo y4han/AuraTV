@@ -12,6 +12,7 @@ public class WeatherCheck {
  static volatile boolean blockSearch;
  static CountDownLatch searching=new CountDownLatch(1), disconnected=new CountDownLatch(1);
  static volatile boolean badProtocol;
+ static long latestSearch; static int searches;
  static WeatherRepository.WeatherData last;
  static String status;
  static WeatherRepository.Callback cb=(data,s)->{last=data;status=s;callbacks++;};
@@ -26,6 +27,12 @@ public class WeatherCheck {
    connections++;
    if(!url.getProtocol().equals("https") || getInstanceFollowRedirects()
        || !java.util.Arrays.asList("ipwho.is","nominatim.openstreetmap.org","geocoding-api.open-meteo.com","api.open-meteo.com").contains(host))badProtocol=true;
+   if(host.contains("nominatim")){
+     long now=System.nanoTime();
+     if(latestSearch!=0 && now-latestSearch<950_000_000L)badProtocol=true;
+     if(!getRequestProperty("User-Agent").contains("github.com/y4han/AuraTV"))badProtocol=true;
+     latestSearch=now;searches++;
+   }
    if(host.contains("nominatim")&&blockSearch){
      searching.countDown();
      try{if(!disconnected.await(3,TimeUnit.SECONDS))throw new IOException();}catch(InterruptedException e){throw new IOException(e);}
@@ -55,9 +62,9 @@ public class WeatherCheck {
    assert callbacks==1 && forecast==1 && repo.manualCity().equals("Alpha") && last.label.equals("Alpha");
    repo.setManualCity("Beta",reject);
    Runnable stale=Handler.next();
-   repo.setManualCity("Alpha",cb);
+   int prior=searches;repo.setManualCity("Alpha",cb);
    stale.run();assert repo.manualCity().equals("Alpha");
-   drain();assert callbacks==2 && repo.manualCity().equals("Alpha");
+   drain();assert searches==prior;assert callbacks==2 && repo.manualCity().equals("Alpha");
    repo.setManualCity("Missing",cb);drain();assert repo.manualCity().equals("Alpha")&&status.contains("未找到");
    System.out.println("PASS blocked refresh, rapid choices, pending post, missing city");
    if(args.length>0) cache(repo,ctx.prefs);

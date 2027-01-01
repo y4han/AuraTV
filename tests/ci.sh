@@ -24,3 +24,13 @@ APP_ID=com.example.auratv.diag OUT_NAME=local AURA_DIAGNOSTICS=1 ./app/build_apk
 
 python3 tests/offline/privacy.py app/dist/AuraTV-1.0.apk app/dist/local-diagnostic.apk
 python3 tests/verify_apks.py
+APP_ID=com.example.auratv.check VERSION_CODE=3 VERSION_NAME=1.2 OUT_NAME=upgrade bash app/build_apk.sh
+python3 tests/check_upgrade.py --test app/dist/variant.apk app/dist/upgrade.apk
+for old in AuraTV-1.0 upgrade; do
+  if python3 tests/check_upgrade.py --test "app/dist/$old.apk" app/dist/variant.apk; then
+    echo "Invalid upgrade accepted" >&2
+    exit 1
+  fi
+done
+echo "PASS package changes and downgrades rejected"
+bash tests/target35.sh

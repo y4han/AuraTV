@@ -44,6 +44,10 @@ case "$(uname -s)" in
 esac
 
 SDK="${ANDROID_HOME:-$ROOT_DIR/toolchain/sdk}"
+if [[ "$EXE" == .exe ]]; then
+  SDK="$(cygpath -am "$SDK")"
+  if [[ -n "${JAVA_HOME:-}" ]]; then JAVA_HOME="$(cygpath -am "$JAVA_HOME")"; fi
+fi
 
 APP_ID="${APP_ID:-io.github.aura.tvlauncher}"
 case "${AURA_DIAGNOSTICS:-0}" in
@@ -99,8 +103,10 @@ if [ ! -d "$SDK/build-tools" ]; then
   exit 1
 fi
 
-BT_NAME="$(ls "$SDK/build-tools" | sort -V | tail -1)"
-PLATFORM_NAME="$(ls "$SDK/platforms" | sort -V | tail -1)"
+BT_NAME="${AURA_BUILD_TOOLS:-$(ls "$SDK/build-tools" | sort -V | tail -1)}"
+PLATFORM_NAME="${AURA_PLATFORM:-$(ls "$SDK/platforms" | sort -V | tail -1)}"
+SDK="$(cd "$SDK" && pwd)"
+if [[ "$EXE" == .exe ]]; then SDK="$(cygpath -am "$SDK")"; fi
 BT="$SDK/build-tools/$BT_NAME"
 ANDROID_JAR="$SDK/platforms/$PLATFORM_NAME/android.jar"
 
@@ -118,6 +124,8 @@ else
   JAVAC="$(command -v javac)"
   KEYTOOL="$(command -v keytool)"
 fi
+
+if [[ "$EXE" == .exe ]]; then KEYSTORE="$(cygpath -am "$KEYSTORE")"; fi
 
 if [[ "$SIGNING" == release ]]; then
   # Compare with a separately trusted fingerprint before signing anything.
@@ -156,16 +164,21 @@ final class BuildOptions {
 EOF
 
 echo "== javac"
-find "$PROJ/src" "$PROJ/build/gen" -name '*.java' > "$PROJ/build/sources.txt"
+# Keep each filename as one argument, including spaces in checkout and SDK paths.
+mapfile -d '' -t SOURCES < <(find "$PROJ/src" "$PROJ/build/gen" -name '*.java' -print0)
 "$JAVAC" -encoding UTF-8 -source 8 -target 8 \
   -bootclasspath "$ANDROID_JAR" -classpath "$ANDROID_JAR" \
-  -d "$PROJ/build/classes" @"$PROJ/build/sources.txt"
+  -d "$PROJ/build/classes" "${SOURCES[@]}"
 
 echo "== d8"
-CLASSES="$(find "$PROJ/build/classes" -name '*.class')"
+# Relative class names also keep the Windows command line short.
+(
+cd "$PROJ/build/classes"
+mapfile -d '' -t CLASSES < <(find . -name '*.class' -print0)
 "$JAVA" -Xmx1024m -cp "$D8_JAR" com.android.tools.r8.D8 \
   --release --min-api 26 --lib "$ANDROID_JAR" \
-  --output "$PROJ/build/dex" $CLASSES
+  --output "$PROJ/build/dex" "${CLASSES[@]}"
+)
 
 echo "== add classes.dex"
 python - "$PROJ/build/unsigned.apk" "$PROJ/build/dex/classes.dex" "$PROJ/build/unclasses.apk" <<'PY'
@@ -200,6 +213,7 @@ AURA_STORE_PASS="$AURA_STORE_PASS" AURA_KEY_PASS="$AURA_KEY_PASS" \
   --v4-signing-enabled false --out "$SIGNED" "$PROJ/build/aligned.apk"
 unset AURA_STORE_PASS AURA_KEY_PASS
 VERIFY="$("$JAVA" -jar "$APKSIGNER_JAR" verify --min-sdk-version 26 --verbose --print-certs "$SIGNED")"
+VERIFY="${VERIFY//$'\r'/}"
 CERT="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$VERIFY")"
 [[ "$CERT" =~ ^[[:xdigit:]]{64}$ ]] || fail_build "Missing signer certificate"
 if [[ "$SIGNING" == release ]]; then

@@ -1,17 +1,17 @@
 # 构建与开发
 
-[返回首页](../README.md) · [安装到电视](installation.md) · [多包名与覆盖升级](#多包名与覆盖升级) · [本地诊断](#本地诊断) · [源码导览](#源码导览) · [发布前核对](#发布前核对)
+[返回首页](../README.md) · [安装到电视](installation.md) · [多包名与覆盖升级](#多包名与覆盖升级) · [本地诊断](#本地诊断) · [源码导览](#源码导览) · [兼容性评估](compatibility.md) · [发布前核对](#发布前核对)
 
 Aura TV 使用纯 Java 与 Android 原生 View。仓库中的 [构建脚本](../app/build_apk.sh) 直接调用 Android SDK 和 JDK，不需要 Gradle、Android Studio 或第三方运行库。`minSdkVersion` 为 26，`targetSdkVersion` 为 28。
 
 ## 构建第一个 APK
 
-以下命令在仓库根目录的 Bash 中运行。建议从已验证的 Linux 环境开始，使用 JDK 21、Android SDK Platform 35、Build Tools 35.0.0 和 Python 3。脚本以 Java 8 源码级别编译，构建路径请避开空格。
+以下命令在仓库根目录的 Bash 中运行。建议从已验证的 Linux 环境开始，使用 JDK 21、Android SDK Platform 35、Build Tools 35.0.0 和 Python 3。脚本以 Java 8 源码级别编译，脚本需要支持 `mapfile -d` 的 Bash 4.4 或更新版本。
 
 - `java`、`javac` 和 `keytool` 可从 `JAVA_HOME/bin` 或 `PATH` 找到。
 - 脚本调用 `python` 写入 DEX，请确认它指向 Python 3。另需 `sort -V` 和 `sha256sum`。
 - `ANDROID_HOME` 指向包含 `platforms/` 和 `build-tools/` 的 SDK 根目录。未设置时使用仓库内的 `toolchain/sdk/`。脚本按版本排序，分别使用两个目录中的最高版本。
-- Windows 路径适配面向 Git Bash、MSYS2 和 Cygwin。本次构建未在 Windows 上验证。
+- Windows 路径适配面向 Git Bash、MSYS2 和 Cygwin。Windows 自动构建使用 Git Bash，在带空格的路径内构建三个变体。使用 `AURA_PLATFORM=android-35` 和 `AURA_BUILD_TOOLS=35.0.0` 可固定 SDK 版本。
 
 ```bash
 # 先将 ANDROID_HOME 设为本机 SDK 根目录，或将 SDK 放在 toolchain/sdk/
@@ -106,7 +106,7 @@ done
 
 [![Android 构建与回归](https://github.com/y4han/AuraTV/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/y4han/AuraTV/actions/workflows/build.yml)
 
-向 `main` 推送、向 `main` 提交拉取请求或手动触发时，[Android build](https://github.com/y4han/AuraTV/actions/workflows/build.yml) 会在 Linux 上用 JDK 21、Android Platform 35 和 Build Tools 35.0.0 运行以下命令。
+向 `main` 推送、向 `main` 提交拉取请求或手动触发时，[Android build](https://github.com/y4han/AuraTV/actions/workflows/build.yml) 会在 Linux 上用 JDK 21、Android Platform 35 和 Build Tools 35.0.0 运行以下命令。Windows 作业另用 Git Bash 检查三种包的元数据、签名、权限和资源。
 
 ```bash
 bash tests/ci.sh
@@ -145,6 +145,8 @@ adb logcat -s AuraTV:I
 | 从哪里开始 | 实现要点 |
 | --- | --- |
 | [MainActivity](../app/src/io/github/aura/tvlauncher/MainActivity.java) | 首页与网格切换、按键分发、设置面板、生命周期和待机轮换 |
+| [DockPicker](../app/src/io/github/aura/tvlauncher/DockPicker.java) · [PanelUi](../app/src/io/github/aura/tvlauncher/PanelUi.java) | 临时勾选、焦点循环、共用面板样式 |
+| [BootPolicy](../app/src/io/github/aura/tvlauncher/BootPolicy.java) | 开机开关、计时、重试限制和当前开机周期的完成标记 |
 | [AppCatalog](../app/src/io/github/aura/tvlauncher/AppCatalog.java) · [DockPreferences](../app/src/io/github/aura/tvlauncher/DockPreferences.java) | 合并电视与普通启动入口，按包名去重。兼容旧版勾选集合并单独保存顺序 |
 | [AppPages](../app/src/io/github/aura/tvlauncher/AppPages.java) · [DockView](../app/src/io/github/aura/tvlauncher/DockView.java) · [AllAppsView](../app/src/io/github/aura/tvlauncher/AllAppsView.java) | 计算网格分页、焦点位置和常用栏可见范围 |
 | [AppTile](../app/src/io/github/aura/tvlauncher/AppTile.java) · [TileLoader](../app/src/io/github/aura/tvlauncher/TileLoader.java) | 按需加载可见图标，离开前台时暂停任务并忽略过期结果 |
@@ -166,7 +168,14 @@ adb logcat -s AuraTV:I
 
 ## 发布前核对
 
-- [ ] 确认[更新日志](../CHANGELOG.md)中的版本、日期与本次改动相符。核对[品牌图、音效和字体](../README.md#许可)的分发授权，保留来源及许可文本。
+有历史 APK 时，先在本机运行以下命令。脚本核对包名、证书、递增版本码、签名方案及诊断标记，默认排除 Android 调试证书。原机设置能否保留仍要实际覆盖安装验证。
+
+```bash
+python3 tests/check_upgrade.py old.apk candidate.apk
+```
+
+
+- [ ] 确认[更新日志](../CHANGELOG.md)中的版本、日期与本次改动相符。核对[素材与天气服务](distribution.md)的分发授权，保留来源及许可文本。
 - [ ] 确认目标提交的 Android build 通过。从该提交的干净工作区按[正式签名步骤](#使用已有正式签名)构建，检查构建输出为 `signing mode: release`。不要从旧的输出目录批量选取附件。
 - [ ] 对每个拟发布的 APK 分别运行下方命令，检查包名、版本码、SDK、签名和文件摘要。将签名证书指纹与独立保存的可信记录比对，检查 v2、v3 验签结果。
 - [ ] 用最终 APK 在目标电视上完成[真机检查](#改动后如何验证)。已有正式版时，按[覆盖升级](installation.md#覆盖升级)验证旧版偏好保留。独立测试包的升级结果只适用于它自己的包名和签名。

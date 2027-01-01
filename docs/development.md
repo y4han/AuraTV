@@ -1,6 +1,6 @@
 # 构建与开发
 
-[返回首页](../README.md) · [安装到电视](installation.md) · [多包名与覆盖升级](#多包名与覆盖升级) · [本地诊断](#本地诊断) · [源码导览](#源码导览)
+[返回首页](../README.md) · [安装到电视](installation.md) · [多包名与覆盖升级](#多包名与覆盖升级) · [本地诊断](#本地诊断) · [源码导览](#源码导览) · [发布前核对](#发布前核对)
 
 Aura TV 使用纯 Java 与 Android 原生 View。仓库中的 [构建脚本](../app/build_apk.sh) 直接调用 Android SDK 和 JDK，不需要 Gradle、Android Studio 或第三方运行库。`minSdkVersion` 为 26，`targetSdkVersion` 为 28。
 
@@ -104,6 +104,8 @@ done
 
 ## 自动构建与回归
 
+[![Android 构建与回归](https://github.com/y4han/AuraTV/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/y4han/AuraTV/actions/workflows/build.yml)
+
 向 `main` 推送、向 `main` 提交拉取请求或手动触发时，[Android build](https://github.com/y4han/AuraTV/actions/workflows/build.yml) 会在 Linux 上用 JDK 21、Android Platform 35 和 Build Tools 35.0.0 运行以下命令。
 
 ```bash
@@ -152,10 +154,36 @@ adb logcat -s AuraTV:I
 | [BootReceiver](../app/src/io/github/aura/tvlauncher/BootReceiver.java) · [BootIntroView](../app/src/io/github/aura/tvlauncher/BootIntroView.java) | 开机广播与入场动画，动画开关仅控制播放 |
 | [AuraBootAccessibilityService](../app/src/io/github/aura/tvlauncher/AuraBootAccessibilityService.java) · [Sfx](../app/src/io/github/aura/tvlauncher/Sfx.java) | 开机切回桌面、全局按键音、音效去重以及共用开关 |
 
+完整预览缓存前台最多保留 4 项，桌面停止显示后最多保留 1 项。
+
 ### 改动后如何验证
 
 1. 分别用默认包名和独立包名构建，检查产物的包名、版本、签名和大小。确认 `minSdkVersion` 仍为 26、`targetSdkVersion` 仍为 28。
 2. 在测试设备上保存常用栏、手动城市和按键音状态，使用相同包名与密钥覆盖安装，检查这三项以及 HOME 和无障碍绑定。
 3. 验证空常用栏、超过一页的应用列表、最后一行不满四个图标、安装或移除应用后返回桌面等场景。
 4. 关闭天气并重启，确认天气仍隐藏且无后续天气请求。手动城市模式下不应发起 IP 定位。
-5. 在目标电视上多次进入视频应用后按 HOME，观察焦点和预览恢复。比较相同场景下的 `dumpsys meminfo` 与 `dumpsys gfxinfo`，分别记录内存和卡顿帧。渲染定时器的目标间隔不能代替真机帧率。
+5. 在目标电视（海信 VIDAA，Android 8.0，2 GB 内存）上多次进入视频应用后按 HOME，观察焦点和预览恢复。比较相同场景下的 `dumpsys meminfo` 与 `dumpsys gfxinfo`，分别记录内存和卡顿帧。渲染定时器的目标间隔不能代替真机帧率。
+
+## 发布前核对
+
+- [ ] 确认[更新日志](../CHANGELOG.md)中的版本、日期与本次改动相符。核对[品牌图、音效和字体](../README.md#许可)的分发授权，保留来源及许可文本。
+- [ ] 确认目标提交的 Android build 通过。从该提交的干净工作区按[正式签名步骤](#使用已有正式签名)构建，检查构建输出为 `signing mode: release`。不要从旧的输出目录批量选取附件。
+- [ ] 对每个拟发布的 APK 分别运行下方命令，检查包名、版本码、SDK、签名和文件摘要。将签名证书指纹与独立保存的可信记录比对，检查 v2、v3 验签结果。
+- [ ] 用最终 APK 在目标电视上完成[真机检查](#改动后如何验证)。已有正式版时，按[覆盖升级](installation.md#覆盖升级)验证旧版偏好保留。独立测试包的升级结果只适用于它自己的包名和签名。
+- [ ] 从已验证的提交创建发布标签。在 [Releases](https://github.com/y4han/AuraTV/releases) 逐个列出文件名、包名、版本名、版本码、字节数、APK SHA-256、证书 SHA-256、升级条件和已知限制。只上传核对过的正式 APK，下载后复核文件摘要。
+
+在仓库根目录执行，按实际 SDK 版本调整 `BT`。只在本机查看证书详情，公开记录只需证书指纹。
+
+```bash
+(
+  set -euo pipefail
+  BT="${ANDROID_HOME:-$PWD/toolchain/sdk}/build-tools/35.0.0"
+  read -r -p "待发布 APK 路径 " APK
+  test -f "$APK"
+  "$BT/aapt2" dump badging "$APK" | sed -n '1p;/^minSdkVersion:/p;/^sdkVersion:/p;/^targetSdkVersion:/p'
+  "$BT/zipalign" -c 4 "$APK"
+  java -jar "$BT/lib/apksigner.jar" verify --min-sdk-version 26 --verbose --print-certs "$APK"
+  wc -c < "$APK"
+  sha256sum "$APK"
+)
+```

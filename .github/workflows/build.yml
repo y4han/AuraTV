@@ -33,3 +33,28 @@ jobs:
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - name: Run offline checks and build disposable APKs
         run: bash tests/ci.sh
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build in Git Bash under a path containing spaces
+        shell: bash
+        env:
+          AURA_BUILD_TOOLS: 35.0.0
+          AURA_PLATFORM: android-35
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$(cygpath -u "$JAVA_HOME")/bin:$PATH"
+          tmp="$(mktemp -d)/Aura TV"
+          mkdir -p "$tmp/app"
+          cp -R app/{src,res,assets,AndroidManifest.xml,build_apk.sh} "$tmp/app/"
+          cd "$tmp"
+          bash app/build_apk.sh
+          APP_ID=com.example.auratv.check VERSION_CODE=2 VERSION_NAME=1.1 OUT_NAME=variant bash app/build_apk.sh
+          APP_ID=com.example.auratv.diag AURA_DIAGNOSTICS=1 OUT_NAME=local bash app/build_apk.sh
+          python "$(cygpath -u "$GITHUB_WORKSPACE")/tests/verify_apks.py"

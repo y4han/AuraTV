@@ -48,25 +48,33 @@ final class AppEntry {
         this.virtualAll = virtualAll;
     }
 
-    /**
-     * Loads any launchable package. When displayName is null or empty the app's own
-     * label is used, which keeps the launcher generic for apps that have no curated
-     * entry (Netflix, YouTube, Plex, a local IPTV client, ...).
-     */
-    static AppEntry load(Context ctx, PackageManager pm, String pkg, String displayName,
-                         String category, String description, int presetMain, int presetAccent) {
+    /** Same eligibility and labels for the Dock picker and the full entry. */
+    static final class Launchable {
+        final String name;
+        final Intent launch;
+        final ApplicationInfo info;
+        final Drawable icon;
+
+        Launchable(String name, Intent launch, ApplicationInfo info, Drawable icon) {
+            this.name = name;
+            this.launch = launch;
+            this.info = info;
+            this.icon = icon;
+        }
+    }
+
+    static Launchable resolve(PackageManager pm, String pkg, String displayName) {
         Intent launch;
         ApplicationInfo ai;
         Drawable icon;
         try {
-            launch = pm.getLaunchIntentForPackage(pkg);
-            if (launch == null) launch = pm.getLeanbackLaunchIntentForPackage(pkg);
+            launch = AppCatalog.launchIntent(pm, pkg);
             if (launch == null) return null;
             ai = pm.getApplicationInfo(pkg, 0);
             icon = ai.loadIcon(pm);
             if (icon == null) return null;
         } catch (Throwable t) {
-            Log.w(TAG, "skip " + pkg + ": " + t);
+            Log.w(TAG, "app unavailable: " + t.getClass().getSimpleName());
             return null;
         }
 
@@ -79,6 +87,23 @@ final class AppEntry {
             if (displayName.length() == 0) displayName = pkg;
         }
 
+        return new Launchable(displayName, launch, ai, icon);
+    }
+
+    /**
+     * Loads any launchable package. When displayName is null or empty the app's own
+     * label is used, which keeps the launcher generic for apps that have no curated
+     * entry (Netflix, YouTube, Plex, a local IPTV client, ...).
+     */
+    static AppEntry load(Context ctx, PackageManager pm, String pkg, String displayName,
+                         String category, String description, int presetMain, int presetAccent,
+                         IconArt existingArt) {
+        Launchable app = resolve(pm, pkg, displayName);
+        if (app == null) return null;
+        displayName = app.name;
+        Intent launch = app.launch;
+        ApplicationInfo ai = app.info;
+        Drawable icon = app.icon;
         Drawable banner = null;
         float aspect = 0f;
         try {
@@ -122,9 +147,9 @@ final class AppEntry {
         AppEntry e = new AppEntry(pkg, displayName, category, description, launch, icon, banner, hero,
                 aspect, c.main, c.accent, c.source, iw, ih, false);
         try {
-            e.iconArt = IconArt.create(ctx, icon);
+            e.iconArt = existingArt != null ? existingArt : IconArt.create(ctx, icon);
         } catch (Throwable t) {
-            Log.w(TAG, "icon art failed " + pkg + ": " + t);
+            Log.w(TAG, "icon art failed: " + t.getClass().getSimpleName());
         }
         return e;
     }

@@ -54,7 +54,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
             info.packageNames = null;
             setServiceInfo(info);
         } catch (Throwable t) {
-            Log.w(TAG, "a11y config failed: " + t);
+            Log.w(TAG, "a11y config failed: " + t.getClass().getSimpleName());
         }
         // The stock Hisense key-tone provider lives inside the disabled AD packages, so
         // nothing plays system-wide once they are off (see Sfx.java). This service now
@@ -62,11 +62,11 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         try {
             if (sfx == null) sfx = new Sfx(this);
         } catch (Throwable t) {
-            Log.w(TAG, "sfx init failed: " + t);
+            Log.w(TAG, "sfx init failed: " + t.getClass().getSimpleName());
             sfx = null;
         }
         if (!done && SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) {
-            handoff("service connected");
+            handoff();
         }
     }
 
@@ -79,24 +79,28 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
                 && pkg != null && pkg.length() > 0
                 && !ownPkg.equals(foregroundPkg)
                 && foregroundPkg.indexOf("inputmethod") < 0) {
-            handoff("boot window: " + foregroundPkg);
+            handoff();
         }
 
         // Global key tones for every other app. This firmware does not deliver filtered
         // key events, so cues are derived from the accessibility events every app emits:
         //   focus move -> switch, click -> confirm, returning to the previous window -> back
         int type = event.getEventType();
-        if (sfx == null || ownPkg.equals(foregroundPkg)) {
+        if (sfx == null || !sfx.isEnabled()) {
+            windowStack.clear();
+            return;
+        }
+        if (ownPkg.equals(foregroundPkg)) {
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) trackWindow(event, false);
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             boolean wentBack = trackWindow(event, true);
-            if (wentBack) {
+            if (wentBack && now >= keyEventUntil) {
                 sfx.playBack();
                 lastSound = now;
-                Log.i(TAG, "global key: back in " + foregroundPkg);
+
             }
             quietUntil = now + 350L;   // skip the focus burst when a screen appears
             return;
@@ -105,13 +109,13 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             sfx.playConfirm();
             lastSound = now;
-            Log.i(TAG, "global key: confirm in " + foregroundPkg);
+
         } else if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED
                 || type == AccessibilityEvent.TYPE_VIEW_SELECTED) {
             if (now - lastSound < 80L) return;   // never stack cues on fast scrolling
             sfx.playSwitch();
             lastSound = now;
-            Log.i(TAG, "global key: switch in " + foregroundPkg);
+
         }
     }
 
@@ -137,7 +141,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
     /** Optional listen-only key hook; some firmware never delivers filtered keys. */
     @Override
     public boolean onKeyEvent(KeyEvent event) {
-        if (event == null || sfx == null) return false;
+        if (event == null || sfx == null || !sfx.isEnabled()) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) return false;
         if (ownPkg.equals(foregroundPkg)) return false;
         // Same echo, opposite order: if the app already reacted with an event cue
@@ -178,7 +182,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    private void handoff(String why) {
+    private void handoff() {
         if (done) return;
         long now = SystemClock.elapsedRealtime();
         if (now > BOOT_WINDOW_MS || handoffAttempts >= 40) {
@@ -188,7 +192,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
         if (now - lastHandoffMs < 1500L) return;
         lastHandoffMs = now;
         handoffAttempts++;
-        Log.i(TAG, "boot a11y: " + why + ", attempt=" + handoffAttempts);
+        Log.i(TAG, "boot a11y attempt=" + handoffAttempts);
         try {
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -197,7 +201,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
             i.putExtra("boot_intro", true);
             startActivity(i);
         } catch (Throwable t) {
-            Log.w(TAG, "boot a11y handoff failed (will retry): " + t);
+            Log.w(TAG, "boot a11y handoff failed (will retry): " + t.getClass().getSimpleName());
         }
         handler.postDelayed(new Runnable() {
             @Override
@@ -222,7 +226,7 @@ public final class AuraBootAccessibilityService extends AccessibilityService {
             done = true;
             Log.i(TAG, "boot a11y: Aura foreground confirmed, handoff complete");
         } else if (SystemClock.elapsedRealtime() <= BOOT_WINDOW_MS) {
-            handoff("retry (current=" + current + ")");
+            handoff();
         }
     }
 

@@ -25,7 +25,7 @@ final class DockView extends View {
     private static final float SELECTED_ALPHA = 1f;
     private static final float IDLE_ALPHA = 0.60f;
 
-    private final List<AppEntry> items = new ArrayList<>();
+    private final List<AppTile> items = new ArrayList<>();
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint backdropPaint = new Paint(Paint.DITHER_FLAG);
     private final RectF dest = new RectF();
@@ -40,13 +40,14 @@ final class DockView extends View {
     private float itemSpacingPx;
     private float artSizePx;
     private float liftPx;
+    private int first, slots;
 
     DockView(Context context) {
         super(context);
         setWillNotDraw(false);
     }
 
-    void setItems(List<AppEntry> list) {
+    void setItems(List<AppTile> list) {
         cancelAnimator();
         items.clear();
         items.addAll(list);
@@ -58,6 +59,7 @@ final class DockView extends View {
         fromLift = new float[n];
         fromAlpha = new float[n];
         selected = Math.max(0, Math.min(selected, n - 1));
+        updateWindow(getWidth());
         applyTargetsImmediately();
         invalidate();
     }
@@ -65,7 +67,14 @@ final class DockView extends View {
     void setSelected(int index, boolean animate) {
         if (index < 0 || index >= items.size()) return;
         if (index == selected) return;
+        int previous = selected;
         selected = index;
+        first = AppPages.dockStart(selected, items.size(), slots);
+        if (previous < first || previous >= first + slots) {
+            scale[previous] = IDLE_SCALE;
+            lift[previous] = 0f;
+            alpha[previous] = IDLE_ALPHA;
+        }
         if (!animate || getWidth() == 0) {
             cancelAnimator();
             applyTargetsImmediately();
@@ -83,7 +92,7 @@ final class DockView extends View {
             @Override
             public void onAnimationUpdate(ValueAnimator a) {
                 float f = (Float) a.getAnimatedValue();
-                for (int i = 0; i < items.size(); i++) {
+                for (int i = first; i < first + slots; i++) {
                     boolean sel = i == selected;
                     float ts = sel ? SELECTED_SCALE : IDLE_SCALE;
                     float tl = sel ? liftPx : 0f;
@@ -118,15 +127,7 @@ final class DockView extends View {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         Context c = getContext();
-        float visual = Ui.dp(c, 72f);
-        float desiredGap = Ui.dp(c, 24f);
-        int n = Math.max(1, items.size());
-        float available = w - Ui.dp(c, 28f) * 2f;
-        float gap = desiredGap;
-        if (n > 1 && n * visual + (n - 1) * gap > available) {
-            gap = Math.max(0f, (available - n * visual) / (n - 1));
-        }
-        itemSpacingPx = visual + gap;
+        updateWindow(w);
         artSizePx = IconArt.artSizeForVisual(c, 72f);
         liftPx = Ui.dp(c, 10f);
         centerY = h - Ui.dp(c, 44f);
@@ -140,21 +141,37 @@ final class DockView extends View {
         backdropPaint.setDither(true);
     }
 
+    private void updateWindow(int width) {
+        Context c = getContext();
+        float available = Math.max(0f, width - 2f * Ui.dp(c, 28f));
+        float visual = Ui.dp(c, 72f);
+        float minGap = Ui.dp(c, 8f);
+        int capacity = Math.max(1, (int) ((available + minGap) / (visual + minGap)));
+        slots = Math.min(items.size(), capacity);
+        first = AppPages.dockStart(selected, items.size(), slots);
+        float gap = slots > 1 ? (available - slots * visual) / (slots - 1) : 0f;
+        itemSpacingPx = visual + Math.min(Ui.dp(c, 24f), gap);
+    }
+
+    List<AppTile> visibleItems() {
+        return items.subList(first, first + slots);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         canvas.drawRect(0, 0, getWidth(), getHeight(), backdropPaint);
-        int n = items.size();
+        int n = slots;
         if (n == 0) return;
         float total = (n - 1) * itemSpacingPx;
         float startX = (getWidth() - total) / 2f;
 
         for (int pass = 0; pass < 2; pass++) {
-            for (int i = 0; i < n; i++) {
+            for (int i = first; i < first + n; i++) {
                 boolean isSel = i == selected;
                 if ((pass == 0) == isSel) continue; // idle first, selected last (on top)
-                AppEntry e = items.get(i);
+                AppTile e = items.get(i);
                 if (e.iconArt == null) continue;
-                float cx = startX + i * itemSpacingPx;
+                float cx = startX + (i - first) * itemSpacingPx;
                 float cy = centerY - lift[i];
                 float size = artSizePx * scale[i];
                 dest.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f);

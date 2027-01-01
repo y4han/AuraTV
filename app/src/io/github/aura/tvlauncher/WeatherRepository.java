@@ -17,13 +17,10 @@ import java.net.URLEncoder;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Weather = IP geolocation (ipwho.is for district-level coordinates, ip-api for Chinese
- * names) + Open-Meteo current weather. Refreshes at most every 30 minutes, caches the
- * last result in SharedPreferences so offline shows stale data silently. Manual city
- * override goes through Open-Meteo's geocoder.
+ * Optional HTTPS weather. Auto mode uses ipwho.is. Manual city lookup uses
+ * Nominatim and Open-Meteo. Only a successful forecast replaces the snapshot.
  */
 final class WeatherRepository {
     private static final String TAG = "AuraTV";
@@ -63,18 +60,63 @@ final class WeatherRepository {
     private final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean busy = new AtomicBoolean(false);
+    // Requests, preference writes and callbacks are serialized on the main thread.
+    // The worker can check the generation to skip superseded network work.
+    private static final String ENABLED = "weather_enabled";
+    private volatile long generation;
+    private volatile HttpURLConnection activeConnection;
+    private boolean busy;
+    private boolean automatic;
+    private boolean closed;
 
     WeatherRepository(Context context) {
         prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    boolean isEnabled() {
+        return prefs.getBoolean(ENABLED, true);
+    }
+
+    void disable() {
+        cancelRequests();
+        prefs.edit().putBoolean(ENABLED, false).apply();
+    }
+
+    void pauseAutomaticRefresh() {
+        // Let an explicit city change finish even if the user switches apps.
+        if (busy && automatic) cancelRequests();
+    }
+
+    private void cancelRequests() {
+        generation++;
+        busy = false;
+        final HttpURLConnection conn = activeConnection;
+        if (conn != null) {
+            // Some Android network implementations can block during disconnect.
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { conn.disconnect(); } catch (RuntimeException ignored) { }
+                }
+            }, "AuraWeatherClose").start();
+        }
+    }
+
     WeatherData cached() {
+        return isEnabled() ? storedSnapshot() : null;
+    }
+
+    private WeatherData storedSnapshot() {
         if (!prefs.contains("weather_updated") || !prefs.contains("weather_temp")) return null;
-        String label = prefs.getString("loc_label", "");
-        if (label.length() == 0) return null;
+        long updated = prefs.getLong("weather_updated", 0L);
+        String label = prefs.getString("weather_label", null);
+        if (label == null) {
+            // Legacy builds shared loc_label. A newer location may belong to a failed fetch.
+            if (prefs.getLong("loc_updated", 0L) > updated) return null;
+            label = prefs.getString("loc_label", "");
+        }
+        if (label.isEmpty()) return null;
         return new WeatherData(label, prefs.getFloat("weather_temp", 0f),
-                prefs.getInt("weather_code", 3), prefs.getLong("weather_updated", 0L));
+                prefs.getInt("weather_code", 3), updated);
     }
 
     String manualCity() {
@@ -83,139 +125,133 @@ final class WeatherRepository {
 
     /** Refresh only when older than 30 min (or forced); silently delivers cached data. */
     void refreshIfNeeded(boolean force, final Callback cb) {
+        if (closed || busy || !isEnabled()) return;
         final WeatherData cached = cached();
         long now = System.currentTimeMillis();
-        boolean manual = manualCity().length() > 0;
+        Loc saved = savedLocation();
         long locTs = prefs.getLong("loc_updated", 0L);
-        boolean needLoc = !manual && (force || locTs == 0L || now - locTs > LOCATION_TTL_MS || !prefs.contains("loc_lat"));
-        boolean needWeather = force || cached == null || now - prefs.getLong("weather_updated", 0L) > WEATHER_TTL_MS;
+        boolean needLoc = saved == null || (manualCity().isEmpty()
+                && (force || locTs <= 0L || now < locTs || now - locTs >= LOCATION_TTL_MS));
+        boolean needWeather = force || cached == null || now < cached.updatedAt
+                || now - cached.updatedAt >= WEATHER_TTL_MS || locTs > cached.updatedAt
+                || (saved != null && !cached.label.equals(saved.label));
         if (!needLoc && !needWeather) {
-            if (cached != null) main.post(new Runnable() {
-                @Override
-                public void run() {
-                    cb.onResult(cached, null);
-                }
-            });
+            cb.onResult(cached, null);
             return;
         }
-        if (!busy.compareAndSet(false, true)) return;
+        request(null, saved, needLoc, cb);
+    }
+
+    /** Only explicit user actions can re-enable weather. An empty choice selects IP. */
+    void setManualCity(String city, Callback cb) {
+        if (!closed && city != null) request(city.trim(), null, true, cb);
+    }
+
+    // null = periodic refresh, empty = return to automatic location, otherwise a city.
+    private void request(String choice, Loc saved, boolean needLoc, Callback cb) {
+        final String query = choice == null ? manualCity() : choice;
+        final long id = ++generation;
+        busy = true;
+        automatic = choice == null;
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                WeatherData result = cached;
-                String status = null;
+                if (id != generation) return;
+                Loc loc = saved;
+                long locatedAt = 0L;
+                WeatherData weather = null;
                 try {
-                    Loc loc = resolveLocation(needLoc, null);
-                    if (loc != null) {
-                        saveLocation(loc);
-                        result = fetchWeather(loc);
-                        if (result == null) status = "网络不可用，保留上次天气";
-                        else status = null;
-                    } else {
-                        status = "IP 定位失败，保留上次天气";
+                    if (needLoc) {
+                        Loc fresh = query.isEmpty() ? locateIp(id) : geocodeCity(query, id);
+                        if (fresh != null) {
+                            loc = fresh;
+                            locatedAt = System.currentTimeMillis();
+                        }
                     }
-                } catch (Throwable t) {
-                    Log.w(TAG, "weather refresh: " + t);
-                    status = "网络不可用，保留上次天气";
-                } finally {
-                    busy.set(false);
+                    if (id != generation) return;
+                    if (loc != null) weather = fetchWeather(loc, id);
+                } catch (Exception e) {
+                    Log.w(TAG, "weather request failed: " + e.getClass().getSimpleName());
                 }
-                if (result == null) result = cached();
-                final WeatherData out = result;
-                final String st = status;
+                final Loc location = loc;
+                final long locationTime = locatedAt;
+                final WeatherData result = weather;
                 main.post(new Runnable() {
                     @Override
                     public void run() {
-                        cb.onResult(out, st);
+                        if (id != generation) return;
+                        busy = false;
+                        finish(choice, location, locationTime, result, cb);
                     }
                 });
             }
         });
     }
 
-    /** Used by the settings panel: geocode a city name, save as manual override, fetch. */
-    void setManualCity(final String city, final Callback cb) {
-        if (!busy.compareAndSet(false, true)) return;
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                WeatherData result = cached();
-                String status;
-                try {
-                    if (city == null || city.trim().length() == 0) {
-                        prefs.edit().remove("manual_city").apply();
-                        Loc loc = locateIp();
-                        if (loc == null) {
-                            status = "定位失败";
-                        } else {
-                            saveLocation(loc);
-                            result = fetchWeather(loc);
-                            status = result == null ? "天气获取失败" : "已恢复自动定位";
-                        }
-                    } else {
-                        Loc loc = geocodeCity(city.trim());
-                        if (loc == null) {
-                            status = "未找到该城市";
-                        } else {
-                            prefs.edit().putString("manual_city", city.trim()).apply();
-                            saveLocation(loc);
-                            result = fetchWeather(loc);
-                            status = result == null ? "城市已保存，天气获取失败" : "已保存：" + loc.label;
-                        }
-                    }
-                } catch (Throwable t) {
-                    status = "网络不可用";
-                } finally {
-                    busy.set(false);
-                }
-                if (result == null) result = cached();
-                final WeatherData out = result;
-                final String st = status;
-                main.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        cb.onResult(out, st);
-                    }
-                });
+    private void finish(String choice, Loc loc, long locatedAt, WeatherData weather, Callback cb) {
+        WeatherData previous = storedSnapshot();
+        SharedPreferences.Editor edit = prefs.edit();
+        String status;
+        if (choice == null) {
+            status = loc == null ? "定位失败" : weather == null ? "天气获取失败" : null;
+        } else if (choice.isEmpty()) {
+            edit.putBoolean(ENABLED, true).remove("manual_city");
+            if (loc == null) {
+                // A failed reset must not turn the previous manual coordinates into an IP fix.
+                edit.remove("loc_lat").remove("loc_lon").remove("loc_label").remove("loc_updated");
             }
-        });
+            status = loc == null ? "自动定位失败" : weather == null ? "天气获取失败" : "已恢复自动定位";
+        } else if (loc == null) {
+            status = "未找到该城市";
+        } else {
+            edit.putBoolean(ENABLED, true).putString("manual_city", choice);
+            status = weather == null ? "城市已保存，天气获取失败" : "已保存：" + loc.label;
+        }
+        if (locatedAt > 0L) {
+            edit.putLong("loc_lat", Double.doubleToRawLongBits(loc.lat))
+                    .putLong("loc_lon", Double.doubleToRawLongBits(loc.lon))
+                    .putString("loc_label", loc.label)
+                    .putLong("loc_updated", locatedAt);
+        }
+        if (weather != null) {
+            edit.putString("weather_label", weather.label)
+                    .putFloat("weather_temp", weather.temperatureC)
+                    .putInt("weather_code", weather.weatherCode)
+                    .putLong("weather_updated", weather.updatedAt);
+        } else {
+            if (prefs.contains("weather_temp") && !prefs.contains("weather_label")) {
+                // Preserve a valid legacy snapshot before changing the location keys.
+                edit.putString("weather_label", previous == null ? "" : previous.label);
+            }
+        }
+        edit.apply();
+        if (!isEnabled()) {
+            cb.onResult(null, status + "，天气仍关闭");
+        } else if (weather == null && previous != null) {
+            cb.onResult(previous, status + "，保留上次天气");
+        } else {
+            cb.onResult(weather, status);
+        }
     }
 
     void shutdown() {
+        closed = true;
+        cancelRequests();
         executor.shutdownNow();
     }
 
-    private Loc resolveLocation(boolean needLoc, String unused) {
-        String manual = manualCity();
-        if (manual.length() > 0) {
-            if (needLoc || !prefs.contains("loc_lat")) {
-                Loc g = geocodeCity(manual);
-                if (g != null) return g;
-            }
-            if (prefs.contains("loc_lat")) {
-                return new Loc(Double.longBitsToDouble(prefs.getLong("loc_lat", 0L)),
-                        Double.longBitsToDouble(prefs.getLong("loc_lon", 0L)),
-                        prefs.getString("loc_label", manual));
-            }
-        }
-        if (needLoc || !prefs.contains("loc_lat")) {
-            Loc ip = locateIp();
-            if (ip != null) return ip;
-        }
-        if (prefs.contains("loc_lat")) {
-            return new Loc(Double.longBitsToDouble(prefs.getLong("loc_lat", 0L)),
-                    Double.longBitsToDouble(prefs.getLong("loc_lon", 0L)),
-                    prefs.getString("loc_label", ""));
-        }
-        return null;
+    private Loc savedLocation() {
+        String label = prefs.getString("loc_label", "");
+        if (label.isEmpty() || !prefs.contains("loc_lat") || !prefs.contains("loc_lon")) return null;
+        return new Loc(Double.longBitsToDouble(prefs.getLong("loc_lat", 0L)),
+                Double.longBitsToDouble(prefs.getLong("loc_lon", 0L)), label);
     }
 
-    private Loc locateIp() {
-        // 1) ipwho.is: city/district-level coordinates and names.
+    private Loc locateIp(long id) {
         String regionEn = "", cityEn = "";
         double lat = Double.NaN, lon = Double.NaN;
         try {
-            JSONObject o = new JSONObject(httpGet("https://ipwho.is/", 6000));
+            JSONObject o = new JSONObject(httpGet(id, "https://ipwho.is/", 6000));
             if (o.optBoolean("success", false)) {
                 lat = o.optDouble("latitude", Double.NaN);
                 lon = o.optDouble("longitude", Double.NaN);
@@ -223,34 +259,10 @@ final class WeatherRepository {
                 cityEn = o.optString("city", "");
             }
         } catch (Throwable t) {
-            Log.w(TAG, "ipwho failed: " + t);
+            Log.w(TAG, "ipwho failed: " + t.getClass().getSimpleName());
         }
 
-        // 2) ip-api (Chinese names). It supplies the localized name label; coordinates
-        //    come from ipwho when that succeeded.
-        String label = null;
-        String country = "";
-        try {
-            JSONObject a = new JSONObject(httpGet(
-                    "http://ip-api.com/json/?lang=zh-CN&fields=status,country,regionName,city,district,lat,lon", 5000));
-            if ("success".equals(a.optString("status"))) {
-                String rn = a.optString("regionName", "");
-                String ct = a.optString("city", "");
-                String ds = a.optString("district", "");
-                country = a.optString("country", "");
-                if (Double.isNaN(lat) || Double.isNaN(lon)) {
-                    lat = a.optDouble("lat", Double.NaN);
-                    lon = a.optDouble("lon", Double.NaN);
-                }
-                label = composeLabel(country, rn, ct, ds);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "ip-api failed: " + t);
-        }
-
-        if (label == null || label.length() == 0) {
-            label = localizeFromEnglish(regionEn, cityEn);
-        }
+        String label = localizeFromEnglish(regionEn, cityEn);
         if (label.length() == 0) label = "本地";
         if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
         return new Loc(lat, lon, label);
@@ -261,16 +273,6 @@ final class WeatherRepository {
      *
      * Use province and district for Chinese addresses. Elsewhere prefer the city
      * to avoid repeating a location written in two different scripts.
-     */
-    private static String composeLabel(String country, String region, String city, String district) {
-        return composeLabel(country, region, city, district, null);
-    }
-
-    /**
-     * Same rule as above, but the caller may also pass the place name the geocoder itself
-     * reported. When a county resolves, the address block often carries only the province,
-     * so falling back to that reported name keeps the district in the label instead of
-     * showing the province twice.
      */
     private static String composeLabel(String country, String region, String city,
                                         String district, String fallback) {
@@ -309,8 +311,9 @@ final class WeatherRepository {
         String r = translatePlace(region);
         String base = shortRegion(r == null ? region : r);
         String c = translatePlace(city);
-        if (base.length() == 0) return c == null ? "" : c;
-        if (c != null && c.length() > 0 && !c.equals(base) && !city.equalsIgnoreCase(region)) {
+        if (c == null) c = shortRegion(city);
+        if (base.length() == 0) return c;
+        if (c.length() > 0 && !c.equals(base) && !city.equalsIgnoreCase(region)) {
             return base + " · " + c;
         }
         return base;
@@ -363,26 +366,23 @@ final class WeatherRepository {
         }
     }
 
-    private Loc geocodeCity(String name) {
-        Loc known = knownPlace(name);
-        if (known != null) return known;
-
+    private Loc geocodeCity(String name, long id) {
         // Nominatim first. It reads a Chinese query by its characters rather than against a
         // romanised index, so a name that is also a transliteration of a foreign city
         // resolves to the intended place. Open-Meteo matches the same string against
         // romanised spellings and can land on an unrelated same-named town.
-        Loc osm = geocodeNominatim(name);
+        Loc osm = geocodeNominatim(name, id);
         if (osm != null) return osm;
 
         // Fall back to Open-Meteo for romanised queries and places OSM files differently.
-        return geocodeOpenMeteo(name);
+        return geocodeOpenMeteo(name, id);
     }
 
-    private Loc geocodeOpenMeteo(String name) {
+    private Loc geocodeOpenMeteo(String name, long id) {
         try {
             String url = "https://geocoding-api.open-meteo.com/v1/search?name="
                     + URLEncoder.encode(name, "UTF-8") + "&count=10&language=zh&format=json";
-            JSONObject o = new JSONObject(httpGet(url, 7000));
+            JSONObject o = new JSONObject(httpGet(id, url, 7000));
             JSONArray arr = o.optJSONArray("results");
             if (arr == null || arr.length() == 0) return null;
 
@@ -410,7 +410,7 @@ final class WeatherRepository {
             String label = composeLabel(country, admin1, shortName, "", shortName);
             return new Loc(lat, lon, label);
         } catch (Throwable t) {
-            Log.w(TAG, "geocode open-meteo failed: " + t);
+            Log.w(TAG, "geocode open-meteo failed: " + t.getClass().getSimpleName());
             return null;
         }
     }
@@ -422,12 +422,12 @@ final class WeatherRepository {
      * names each level directly, so the label is assembled from it instead of by taking
      * display_name apart.
      */
-    private Loc geocodeNominatim(String name) {
+    private Loc geocodeNominatim(String name, long id) {
         try {
             String url = "https://nominatim.openstreetmap.org/search?q="
                     + URLEncoder.encode(name, "UTF-8")
                     + "&format=jsonv2&limit=1&accept-language=zh&addressdetails=1";
-            JSONArray arr = new JSONArray(httpGet(url, 8000));
+            JSONArray arr = new JSONArray(httpGet(id, url, 8000));
             if (arr.length() == 0) return null;
             JSONObject r = arr.getJSONObject(0);
             double lat = r.getDouble("lat");
@@ -453,61 +453,40 @@ final class WeatherRepository {
 
             return new Loc(lat, lon, composeLabel(country, state, city, county, display));
         } catch (Throwable t) {
-            Log.w(TAG, "geocode nominatim failed: " + t);
+            Log.w(TAG, "geocode nominatim failed: " + t.getClass().getSimpleName());
             return null;
         }
     }
 
 
-    /**
-     * Manual city lookup entry point. Resolution order: OpenStreetMap's Nominatim, then
-     * Open-Meteo, then the IPv4-based ip-api lookup for a Chinese label.
-     *
-     * No gazetteer is bundled. Nominatim covers counties and districts that Open-Meteo
-     * leaves out, and reads Chinese names correctly; Open-Meteo remains as a fallback.
-     */
-    private static Loc knownPlace(String query) {
-        return null;
-    }
-
-    private WeatherData fetchWeather(Loc loc) {
+    private WeatherData fetchWeather(Loc loc, long id) {
         try {
             String url = String.format(Locale.US,
                     "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
                             + "&current_weather=true&temperature_unit=celsius&timezone=auto",
                     loc.lat, loc.lon);
-            JSONObject o = new JSONObject(httpGet(url, 7000));
+            JSONObject o = new JSONObject(httpGet(id, url, 7000));
             JSONObject cw = o.getJSONObject("current_weather");
             float temp = (float) cw.getDouble("temperature");
             int code = cw.optInt("weathercode", cw.optInt("weather_code", 3));
             long now = System.currentTimeMillis();
-            prefs.edit()
-                    .putFloat("weather_temp", temp)
-                    .putInt("weather_code", code)
-                    .putLong("weather_updated", now)
-                    .putString("loc_label", loc.label)
-                    .apply();
             return new WeatherData(loc.label, temp, code, now);
         } catch (Throwable t) {
-            Log.w(TAG, "weather fetch failed: " + t);
+            Log.w(TAG, "weather fetch failed: " + t.getClass().getSimpleName());
             return null;
         }
     }
 
-    private void saveLocation(Loc loc) {
-        prefs.edit()
-                .putLong("loc_lat", Double.doubleToRawLongBits(loc.lat))
-                .putLong("loc_lon", Double.doubleToRawLongBits(loc.lon))
-                .putString("loc_label", loc.label)
-                .putLong("loc_updated", System.currentTimeMillis())
-                .apply();
-    }
-
-    private static String httpGet(String urlStr, int timeoutMs) throws Exception {
+    private String httpGet(long id, String urlStr, int timeoutMs) throws Exception {
+        if (id != generation) return null;
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
+            if (!"https".equals(url.getProtocol())) return null;
             conn = (HttpURLConnection) url.openConnection();
+            activeConnection = conn;
+            if (id != generation) return null;
+            conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestMethod("GET");
@@ -522,6 +501,7 @@ final class WeatherRepository {
             }
             return sb.toString();
         } finally {
+            activeConnection = null;
             if (conn != null) conn.disconnect();
         }
     }

@@ -6,6 +6,27 @@ app/keys/
 # Never commit a signing key. Losing it breaks upgrades; leaking it breaks trust.
 *.keystore
 *.jks
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local settings, device diagnostics and private test builds
+.env
+.env.*
+!.env.example
+local.properties
+keystore.properties
+*.log
+*.apk
+*.apk.idsig
+adbkey
+adbkey.pub
+bugreport-*.zip
+logcat*.txt
+dumpsys*.txt
+**/shared_prefs/
+screenshots/
 
 # Toolchain is downloaded per machine, not checked in
 toolchain/

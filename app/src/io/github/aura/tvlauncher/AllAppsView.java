@@ -18,17 +18,16 @@ import java.util.List;
  * follow the same app.
  */
 final class AllAppsView extends View {
-    private static final int COLS = 4;
-    private static final int ROWS = 3;
-    private static final int MAX_ITEMS = COLS * ROWS;
+    private static final int COLS = AppPages.COLS;
+    private static final int ROWS = AppPages.ROWS;
     private static final long GRID_DURATION = 220L;
     private static final float SELECTED_SCALE = 1.12f;
     private static final float IDLE_SCALE = 0.94f;
     private static final float SELECTED_ALPHA = 1f;
     private static final float IDLE_ALPHA = 0.72f;
 
-    private final List<AppEntry> apps = new ArrayList<>();
-    private final List<AppEntry> recents = new ArrayList<>();
+    private final List<AppTile> apps = new ArrayList<>();
+    private final List<AppTile> recents = new ArrayList<>();
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint recentLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -63,10 +62,10 @@ final class AllAppsView extends View {
         recentTextPaint.setColor(0x9EFFFFFF);
     }
 
-    void setApps(List<AppEntry> list) {
+    void setApps(List<AppTile> list) {
         cancelAnimator();
         apps.clear();
-        for (int i = 0; i < list.size() && apps.size() < MAX_ITEMS; i++) apps.add(list.get(i));
+        apps.addAll(list);
         int n = apps.size();
         scale = new float[n];
         alpha = new float[n];
@@ -77,7 +76,7 @@ final class AllAppsView extends View {
         invalidate();
     }
 
-    void setRecents(List<AppEntry> list) {
+    void setRecents(List<AppTile> list) {
         recents.clear();
         for (int i = 0; i < list.size() && recents.size() < 4; i++) recents.add(list.get(i));
         updateGeometry();
@@ -115,18 +114,6 @@ final class AllAppsView extends View {
             }
         });
         animator.start();
-    }
-
-    int moveFocus(int dx, int dy) {
-        if (apps.isEmpty()) return -1;
-        int col = selected % COLS;
-        int row = selected / COLS;
-        int rows = (apps.size() + COLS - 1) / COLS;
-        int nc = Math.max(0, Math.min(COLS - 1, col + dx));
-        int nr = Math.max(0, Math.min(rows - 1, row + dy));
-        int idx = nr * COLS + nc;
-        if (idx >= apps.size()) idx = apps.size() - 1;
-        return idx;
     }
 
     private void applyTargetsImmediately() {
@@ -206,7 +193,7 @@ final class AllAppsView extends View {
         float left = gridLeft + Ui.dp(getContext(), 4f);
         canvas.drawText("最近使用", left, recentLabelBase, recentLabelPaint);
         for (int i = 0; i < recents.size(); i++) {
-            AppEntry e = recents.get(i);
+            AppTile e = recents.get(i);
             float cx = gridLeft + recentStep * 0.45f + i * recentStep;
             if (e.iconArt != null) {
                 float size = recentArtSize;
@@ -225,7 +212,7 @@ final class AllAppsView extends View {
     }
 
     private void drawItem(Canvas canvas, int i, boolean isSel) {
-        AppEntry e = apps.get(i);
+        AppTile e = apps.get(i);
         int col = i % COLS;
         int row = i / COLS;
         float cellLeft = gridLeft + col * (cellW + colGap);

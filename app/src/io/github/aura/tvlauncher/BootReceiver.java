@@ -42,7 +42,7 @@ public class BootReceiver extends BroadcastReceiver {
                     Log.i(TAG, "boot receiver: starting Aura TV");
                     context.startActivity(i);
                 } catch (Throwable t) {
-                    Log.w(TAG, "boot receiver start failed: " + t);
+                    Log.w(TAG, "boot receiver start failed: " + t.getClass().getSimpleName());
                 } finally {
                     try { pending.finish(); } catch (Throwable ignored) { }
                 }

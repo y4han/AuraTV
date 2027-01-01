@@ -1,11 +1,12 @@
 package io.github.aura.tvlauncher;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -14,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.util.Log;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -31,9 +33,9 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -49,7 +51,6 @@ public final class MainActivity extends Activity {
     private static final String TAG = "AuraTV";
     private static final int MODE_HOME = 0;
     private static final int MODE_GRID = 1;
-    private static final int MAX_APPS = 12;
     private static final long WEATHER_INTERVAL_MS = 30L * 60L * 1000L;
     private static final long AUTO_ROTATE_MS = 15000L;
     private static final String PREFS = "aura_prefs";
@@ -114,8 +115,6 @@ public final class MainActivity extends Activity {
             "com.newtv.cboxtv", "com.xiaodianshi.tv.yst", "com.huya.nftv",
             "rocks.aston.hongguotv");
 
-    private static final String KEY_DOCK_PKGS = "dock_pkgs";   // user's own dock order
-
     private FrameLayout rootView;
     private AuroraBackdropView aurora;
     private FocusPreviewView preview;
@@ -127,13 +126,13 @@ public final class MainActivity extends Activity {
     private WeatherRepository weatherRepo;
     private SharedPreferences prefs;
     private Sfx sfx;
-    private boolean soundEnabled;
     private TextView soundToggleView;
     private boolean autoRotateEnabled;
     private boolean autoRotateActive;
     private TextView autoRotateToggleView;
 
     private FrameLayout settingsOverlay;
+    private FrameLayout dockPickerOverlay;
     private EditText settingsEdit;
     private TextView settingsStatus;
     private BootIntroView bootIntro;
@@ -142,8 +141,13 @@ public final class MainActivity extends Activity {
     private TextView bootIntroToggleView;
     private TextView dockEditView;
 
-    private final List<AppEntry> dockItems = new ArrayList<>();
-    private final List<AppEntry> allApps = new ArrayList<>();
+    private final List<AppTile> dockItems = new ArrayList<>();
+    private final List<AppTile> allApps = new ArrayList<>();
+    private final Map<String, Def> curated = new HashMap<>();
+    private final LruCache<String, AppEntry> previews = new LruCache<>(4);
+    private AppEntry allEntry;
+    private TileLoader tileLoader;
+    private int pageStart = -1;
 
     private int mode = MODE_HOME;
     private int selectedDock = 0;
@@ -157,6 +161,7 @@ public final class MainActivity extends Activity {
     private final Runnable clockTick = new Runnable() {
         @Override
         public void run() {
+            if (!resumed) return;
             updateClock();
             handler.postDelayed(this, 10000L);
         }
@@ -164,14 +169,15 @@ public final class MainActivity extends Activity {
     private final Runnable weatherTick = new Runnable() {
         @Override
         public void run() {
+            if (!resumed || !weatherRepo.isEnabled()) return;
             refreshWeather(false);
-            handler.postDelayed(this, WEATHER_INTERVAL_MS);
+            scheduleWeather();
         }
     };
     private final Runnable autoRotateTick = new Runnable() {
         @Override
         public void run() {
-            if (!autoRotateEnabled || mode != MODE_HOME || settingsVisible || launching) return;
+            if (!canRotate()) return;
             autoRotateActive = true;
             autoAdvance();
             handler.postDelayed(this, AUTO_ROTATE_MS);
@@ -192,11 +198,15 @@ public final class MainActivity extends Activity {
         applyHomeSelection(true);
     }
 
+    private boolean canRotate() {
+        // The last tile opens the grid. A rotation needs at least two real apps.
+        return resumed && autoRotateEnabled && mode == MODE_HOME && !settingsVisible
+                && !launching && !introActive && dockItems.size() > 2;
+    }
+
     private void scheduleAutoRotate() {
         handler.removeCallbacks(autoRotateTick);
-        if (autoRotateEnabled && mode == MODE_HOME && !settingsVisible && !launching && allAppsLoaded) {
-            handler.postDelayed(autoRotateTick, AUTO_ROTATE_MS);
-        }
+        if (canRotate()) handler.postDelayed(autoRotateTick, AUTO_ROTATE_MS);
     }
 
     private void stopAutoRotateAndReschedule() {
@@ -212,7 +222,7 @@ public final class MainActivity extends Activity {
                     android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     android.content.pm.PackageManager.DONT_KILL_APP);
         } catch (Throwable t) {
-            Log.w(TAG, "re-enable boot receiver failed: " + t);
+            Log.w(TAG, "re-enable boot receiver failed: " + t.getClass().getSimpleName());
         }
     }
 
@@ -222,11 +232,9 @@ public final class MainActivity extends Activity {
         reenableBootReceiver();
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         weatherRepo = new WeatherRepository(this);
-        soundEnabled = prefs.getBoolean("sound_enabled", true);
         autoRotateEnabled = prefs.getBoolean("auto_rotate", true);
         bootIntroEnabled = prefs.getBoolean("boot_intro_enabled", true);
         sfx = new Sfx(this);
-        sfx.setEnabled(soundEnabled);
 
         Window w = getWindow();
         w.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -254,6 +262,16 @@ public final class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, dpi(156f));
         dockLp.gravity = Gravity.BOTTOM;
         rootView.addView(dockView, dockLp);
+        tileLoader = new TileLoader(this, dockView, allAppsView);
+        dockView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b,
+                                       int oldL, int oldT, int oldR, int oldB) {
+                if (r - l != oldR - oldL) updateVisibleTiles();
+            }
+        });
+        for (Def d : CURATED) curated.put(d.pkg, d);
+        allEntry = AppEntry.virtualAllApps(this, IconArt.makeAllAppsDrawable(this));
 
         greetingView = new TextView(this);
         greetingView.setTextColor(0xD9FFFFFF);
@@ -347,23 +365,37 @@ public final class MainActivity extends Activity {
         rootView.addView(gridSubView, gsLp);
 
         setContentView(rootView);
+        IntentFilter changes = new IntentFilter();
+        changes.addAction(Intent.ACTION_PACKAGE_ADDED);
+        changes.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        changes.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        changes.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        changes.addDataScheme("package");
+        registerReceiver(packageChanges, changes);
         updateClock();
         loadApps();
         applyHomeSelection(false);
 
         WeatherRepository.WeatherData cached = weatherRepo.cached();
         if (cached != null) applyWeather(cached);
-        refreshWeather(false);
         handleCityExtra(getIntent());
-        boolean forceIntro = getIntent().getBooleanExtra("force_intro", false);
-        getIntent().removeExtra("force_intro");
+        refreshWeather(false);
+        boolean forceIntro = consumeForcedIntro(getIntent());
         getIntent().removeExtra("boot_intro");
         maybePlayBootIntro(forceIntro);
     }
 
-    /** ADB-friendly manual city override: am start ... --es set_city CITY */
+    // These extras are test hooks, not an authenticated ADB channel.
+    private static boolean consumeForcedIntro(Intent intent) {
+        if (!BuildOptions.DIAGNOSTICS) return false;
+        boolean force = intent.getBooleanExtra("force_intro", false);
+        intent.removeExtra("force_intro");
+        return force;
+    }
+
     private void handleCityExtra(Intent intent) {
-        if (intent == null) return;
+        if (!BuildOptions.DIAGNOSTICS) return;
+        if (intent == null || !weatherRepo.isEnabled()) return;
         String city = intent.getStringExtra("set_city");
         if (city == null || city.trim().length() == 0) return;
         intent.removeExtra("set_city");
@@ -394,99 +426,116 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ apps
 
+    // One package update can emit several broadcasts. Never rebuild the grid behind
+    // an open editor, or spend time loading images while another app is in front.
+    private boolean resumed;
+    private boolean appsDirty;
+    private final BroadcastReceiver packageChanges = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent.getData() == null) return;
+            if (getPackageName().equals(intent.getData().getSchemeSpecificPart())) return;
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                    && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+            appsDirty = true;
+            handler.removeCallbacks(refreshApps);
+            if (resumed && !settingsVisible) handler.postDelayed(refreshApps, 350L);
+        }
+    };
+
+    private final Runnable refreshApps = new Runnable() {
+        @Override
+        public void run() {
+            if (!appsDirty || !resumed || settingsVisible) return;
+            reloadApps();
+            scheduleAutoRotate();
+        }
+    };
+
     private void loadApps() {
+        appsDirty = false;
+        handler.removeCallbacks(refreshApps);
         PackageManager pm = getPackageManager();
+        previews.evictAll();
+        pageStart = -1;
+        Set<String> available = AppCatalog.query(pm, getPackageName());
         Set<String> seen = new HashSet<>();
-        Map<String, Def> curated = new HashMap<>();
-        for (Def d : CURATED) curated.put(d.pkg, d);
-
-        List<AppEntry> favorites = new ArrayList<>();
-
-        // 1) The dock follows the user's saved selection. On a fresh install that list
-        //    is empty, so DEFAULT_DOCK seeds it. Either way, packages that are not
-        //    installed are skipped silently - the launcher adapts to any TV.
-        List<String> wanted = prefs.getStringSet(KEY_DOCK_PKGS, null) == null
-                ? DEFAULT_DOCK : new ArrayList<>(prefs.getStringSet(KEY_DOCK_PKGS, new HashSet<String>()));
+        List<String> wanted = DockPreferences.read(prefs, DEFAULT_DOCK);
         for (String pkg : wanted) {
-            if (pkg == null || pkg.length() == 0 || seen.contains(pkg)) continue;
-            Def d = curated.containsKey(pkg) ? curated.get(pkg) : null;
-            AppEntry e = d != null
-                    ? AppEntry.load(this, pm, pkg, d.name, d.category, d.desc, d.main, d.accent)
-                    : AppEntry.load(this, pm, pkg, null, "", "", 0, 0);
-            if (e == null) {
-                Log.w(TAG, "dock: not installed, skipped: " + pkg);
-                continue;
-            }
+            if (seen.contains(pkg) || !canLoad(pm, available, pkg)) continue;
+            AppTile tile = makeTile(pkg);
+            dockItems.add(tile);
+            allApps.add(tile);
             seen.add(pkg);
-            allApps.add(e);
-            favorites.add(e);
-            logEntry(e);
         }
-
-        // 2) Curated apps that are installed but not on the dock still belong in the
-        //    all-apps grid (they are real apps, the user may want them one keypress away).
-        for (Def d : CURATED) {
-            if (seen.contains(d.pkg) || allApps.size() >= MAX_APPS) continue;
-            AppEntry e = AppEntry.load(this, pm, d.pkg, d.name, d.category, d.desc, d.main, d.accent);
-            if (e == null) continue;
-            seen.add(e.pkg);
-            allApps.add(e);
-            logEntry(e);
-        }
-
-        // 3) Everything else the TV has. Curated metadata does not apply here, but the
-        //    launcher stays fully generic: display name from the app itself, colours
-        //    extracted from its icon, banner used as the focus card when it exists.
-        if (allApps.size() < MAX_APPS) {
-            Set<String> skip = new HashSet<>(Arrays.asList(
-                    getPackageName(), "com.dangbei.tvlauncher", "com.android.settings"));
-            Intent q = new Intent(Intent.ACTION_MAIN);
-            q.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-            List<ResolveInfo> ris = pm.queryIntentActivities(q, 0);
-            if (ris.isEmpty()) {   // TVs without leanback metadata fall back to plain launcher
-                q = new Intent(Intent.ACTION_MAIN);
-                q.addCategory(Intent.CATEGORY_LAUNCHER);
-                ris = pm.queryIntentActivities(q, 0);
-            }
-            for (ResolveInfo ri : ris) {
-                if (allApps.size() >= MAX_APPS) break;
-                if (ri.activityInfo == null) continue;
-                String pkg = ri.activityInfo.packageName;
-                if (pkg == null || seen.contains(pkg) || skip.contains(pkg)) continue;
-                ApplicationInfo ai = ri.activityInfo.applicationInfo;
-                if (ai == null || (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-                CharSequence label = ri.loadLabel(pm);
-                String display = label == null ? pkg : label.toString().trim();
-                if (display.length() == 0) display = pkg;
-                AppEntry e = AppEntry.load(this, pm, pkg, display, "", "", 0, 0);
-                if (e == null) continue;
-                seen.add(pkg);
-                allApps.add(e);
-                logEntry(e);
+        for (Def def : CURATED) {
+            if (!seen.contains(def.pkg) && canLoad(pm, available, def.pkg)) {
+                allApps.add(makeTile(def.pkg));
+                seen.add(def.pkg);
             }
         }
-
-        AppEntry allEntry = AppEntry.virtualAllApps(this, IconArt.makeAllAppsDrawable(this));
-        logEntry(allEntry);
-        dockItems.addAll(favorites);
-        dockItems.add(allEntry);
-
+        for (String pkg : available) {
+            if (seen.add(pkg)) allApps.add(makeTile(pkg));
+        }
+        AppTile all = new AppTile(allEntry.pkg, allEntry.name, true);
+        all.iconArt = allEntry.iconArt;
+        dockItems.add(all);
         dockView.setItems(dockItems);
-        allAppsView.setApps(allApps);
-        allAppsView.setRecents(buildRecents());
-        gridSubView.setText("共 " + allApps.size() + " 个应用 · 按返回键回首页");
         allAppsLoaded = !allApps.isEmpty();
         selectedDock = 0;
-        selectedGrid = 0;
-        lastGrid = 0;
-        Log.i(TAG, "loaded: dock=" + dockItems.size() + " all=" + allApps.size()
-                + " userDock=" + (prefs.getStringSet(KEY_DOCK_PKGS, null) != null));
+        selectedGrid = lastGrid = 0;
+    }
+
+    private boolean canLoad(PackageManager pm, Set<String> available, String pkg) {
+        if (pkg == null || pkg.isEmpty() || getPackageName().equals(pkg)) return false;
+        if (available.contains(pkg)) return true;
+        // Some firmware exposes a launch intent for a known package but omits it from queries.
+        try {
+            return AppCatalog.launchIntent(pm, pkg) != null;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private AppTile makeTile(String pkg) {
+        Def d = curated.get(pkg);
+        return new AppTile(pkg, d == null ? null : d.name, false);
+    }
+
+    private AppEntry details(AppTile tile) {
+        if (tile.virtualAll) return allEntry;
+        AppEntry e = previews.get(tile.pkg);
+        if (e == null) {
+            PackageManager pm = getPackageManager();
+            Def d = curated.get(tile.pkg);
+            e = d != null
+                    ? AppEntry.load(this, pm, d.pkg, d.name, d.category, d.desc, d.main, d.accent, tile.iconArt)
+                    : AppEntry.load(this, pm, tile.pkg, null, "", "", 0, 0, tile.iconArt);
+            if (e == null) return null;
+            previews.put(tile.pkg, e);
+            if (BuildOptions.DIAGNOSTICS) {
+                Log.i(TAG, "preview src=" + e.colorSource + " banner=" + (e.banner != null));
+            }
+        }
+        tile.name = e.name;
+        tile.iconArt = e.iconArt;
+        return e;
+    }
+
+    private void updateVisibleTiles() {
+        if (!resumed) return;
+        List<AppTile> visible = new ArrayList<>(dockView.visibleItems());
+        if (pageStart >= 0 && (mode == MODE_GRID || allAppsView.getVisibility() == View.VISIBLE)) {
+            visible.addAll(allApps.subList(pageStart, Math.min(pageStart + AppPages.SIZE, allApps.size())));
+            visible.addAll(buildRecents());
+        }
+        tileLoader.show(visible);
     }
 
     /** Dock entries only (without the trailing 全部应用 tile). */
     private List<String> dockPkgs() {
         List<String> out = new ArrayList<>();
-        for (AppEntry e : dockItems) {
+        for (AppTile e : dockItems) {
             if (e != null && !e.virtualAll) out.add(e.pkg);
         }
         return out;
@@ -501,35 +550,43 @@ public final class MainActivity extends Activity {
 
     /** Rebuilds dock + grid after the user edits its selection. */
     private void reloadApps() {
+        AppTile oldDock = dockItems.isEmpty() ? null : dockItems.get(selectedDock);
+        String gridPkg = selectedGrid < allApps.size() ? allApps.get(selectedGrid).pkg : null;
         dockItems.clear();
         allApps.clear();
-        allAppsLoaded = false;
         loadApps();
-        if (!dockItems.isEmpty()) applyHomeSelection(false);
-    }
-
-    private void logEntry(AppEntry e) {
-        Log.i(TAG, String.format(Locale.US,
-                "APP %s | %s | main=%s accent=%s src=%s | banner=%s icon=%dx%d",
-                e.pkg, e.name, Ui.hex(e.mainColor), Ui.hex(e.accentColor), e.colorSource,
-                e.banner != null ? String.format(Locale.US, "%.2f", e.bannerAspect) : "none",
-                e.iconIntrinsicW, e.iconIntrinsicH));
+        if (oldDock != null) selectedDock = Math.max(0, indexOfPackage(dockItems, oldDock.pkg));
+        dockView.setSelected(selectedDock, false);
+        int restored = indexOfPackage(allApps, gridPkg);
+        selectedGrid = lastGrid = Math.max(0, restored);
+        if (mode == MODE_GRID) {
+            if (allAppsLoaded) applyGridSelection(false);
+            else exitToHome(false);
+        } else {
+            applyHomeSelection(false);
+        }
     }
 
     private AppEntry currentHomeEntry() {
         if (dockItems.isEmpty()) return null;
-        return dockItems.get(Math.max(0, Math.min(selectedDock, dockItems.size() - 1)));
+        return details(dockItems.get(selectedDock));
     }
 
     private void applyHomeSelection(boolean animate) {
         AppEntry e = currentHomeEntry();
-        if (e == null) return;
-        preview.show(e, false, animate);
-        aurora.setPalette(e.mainColor, e.accentColor, animate);
         dockView.setSelected(selectedDock, animate);
+        updateVisibleTiles();
+        showPreview(e, false, animate);
     }
 
-    private int indexOfPackage(List<AppEntry> list, String pkg) {
+    private void showPreview(AppEntry e, boolean grid, boolean animate) {
+        preview.setVisibility(e == null ? View.INVISIBLE : View.VISIBLE);
+        if (e == null) return;
+        preview.show(e, grid, animate);
+        aurora.setPalette(e.mainColor, e.accentColor, animate);
+    }
+
+    private int indexOfPackage(List<AppTile> list, String pkg) {
         for (int i = 0; i < list.size(); i++) {
             if (list.get(i).pkg.equals(pkg)) return i;
         }
@@ -557,15 +614,15 @@ public final class MainActivity extends Activity {
         prefs.edit().putString(KEY_RECENTS, sb.toString()).apply();
     }
 
-    private List<AppEntry> buildRecents() {
-        List<AppEntry> out = new ArrayList<>();
+    private List<AppTile> buildRecents() {
+        List<AppTile> out = new ArrayList<>();
         String raw = prefs.getString(KEY_RECENTS, "");
         if (raw.length() == 0) return out;
         for (String pkg : raw.split(",")) {
             if (out.size() >= 4) break;
             int idx = indexOfPackage(allApps, pkg);
             if (idx >= 0) {
-                AppEntry e = allApps.get(idx);
+                AppTile e = allApps.get(idx);
                 if (!out.contains(e)) out.add(e);
             }
         }
@@ -579,19 +636,11 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(autoRotateTick);
         autoRotateActive = false;
         mode = MODE_GRID;
-        AppEntry cur = currentHomeEntry();
-        int idx = Math.max(0, Math.min(lastGrid, allApps.size() - 1));
-        if (cur != null && !cur.virtualAll) {
-            int found = indexOfPackage(allApps, cur.pkg);
-            if (found >= 0) idx = found;
-        }
-        selectedGrid = idx;
-        lastGrid = idx;
-        allAppsView.setRecents(buildRecents());
-        allAppsView.setSelected(idx, false);
-        AppEntry focused = allApps.get(idx);
-        preview.show(focused, true, true);
-        aurora.setPalette(focused.mainColor, focused.accentColor, true);
+        AppTile cur = dockItems.get(selectedDock);
+        int found = cur.virtualAll ? -1 : indexOfPackage(allApps, cur.pkg);
+        selectedGrid = lastGrid = found >= 0 ? found : Math.min(lastGrid, allApps.size() - 1);
+        pageStart = -1;
+        applyGridSelection(true);
 
         allAppsView.animate().cancel();
         allAppsView.setVisibility(View.VISIBLE);
@@ -629,7 +678,10 @@ public final class MainActivity extends Activity {
                     .withEndAction(new Runnable() {
                         @Override
                         public void run() {
-                            if (mode == MODE_HOME) allAppsView.setVisibility(View.INVISIBLE);
+                            if (mode == MODE_HOME) {
+                                allAppsView.setVisibility(View.INVISIBLE);
+                                updateVisibleTiles();
+                            }
                         }
                     }).start();
         } else {
@@ -698,15 +750,34 @@ public final class MainActivity extends Activity {
     }
 
     private void moveGrid(int dx, int dy) {
-        int next = allAppsView.moveFocus(dx, dy);
+        selectGrid(AppPages.move(selectedGrid, allApps.size(), dx, dy));
+    }
+
+    private void selectGrid(int next) {
         if (next < 0 || next == selectedGrid) return;
-        selectedGrid = next;
-        lastGrid = next;
+        selectedGrid = lastGrid = next;
         sfx.playSwitch();
-        AppEntry e = allApps.get(next);
-        allAppsView.setSelected(next, true);
-        preview.show(e, true, true);
-        aurora.setPalette(e.mainColor, e.accentColor, true);
+        applyGridSelection(true);
+    }
+
+    private void applyGridSelection(boolean animate) {
+        int first = AppPages.start(selectedGrid);
+        boolean changed = first != pageStart;
+        AppEntry e = details(allApps.get(selectedGrid));
+        if (changed) {
+            pageStart = first;
+            int count = allApps.size();
+            int end = Math.min(first + AppPages.SIZE, count);
+            allAppsView.setApps(allApps.subList(first, end));
+            allAppsView.setRecents(buildRecents());
+            int pages = (count + AppPages.SIZE - 1) / AppPages.SIZE;
+            String hint = pages == 1 ? "按返回键回首页"
+                    : "第 " + (first / AppPages.SIZE + 1) + "/" + pages + " 页 · 上下跨页";
+            gridSubView.setText("共 " + count + " 个应用 · " + hint);
+            updateVisibleTiles();
+        }
+        allAppsView.setSelected(selectedGrid - first, animate && !changed);
+        showPreview(e, true, animate);
     }
 
     private void launchEntry(AppEntry e) {
@@ -727,11 +798,25 @@ public final class MainActivity extends Activity {
             startActivity(i);
         } catch (Throwable t) {
             launching = false;
-            Log.w(TAG, "launch failed " + e.pkg + ": " + t);
+            Log.w(TAG, "launch failed: " + t.getClass().getSimpleName());
         }
     }
 
     // ------------------------------------------------------------------ weather
+
+    private void scheduleWeather() {
+        handler.removeCallbacks(weatherTick);
+        if (resumed && weatherRepo.isEnabled()) handler.postDelayed(weatherTick, WEATHER_INTERVAL_MS);
+    }
+
+    private void disableWeather() {
+        weatherRepo.disable();
+        handler.removeCallbacks(weatherTick);
+        weatherIcon.setVisibility(View.GONE);
+        weatherTemp.setVisibility(View.GONE);
+        weatherCity.setVisibility(View.GONE);
+        settingsStatus.setText("天气已关闭 · 不再联网，保留本机缓存");
+    }
 
     private void refreshWeather(boolean force) {
         weatherRepo.refreshIfNeeded(force, new WeatherRepository.Callback() {
@@ -746,7 +831,7 @@ public final class MainActivity extends Activity {
     }
 
     private void applyWeather(WeatherRepository.WeatherData data) {
-        if (data == null) return;
+        if (data == null || !weatherRepo.isEnabled()) return;
         weatherIcon.setVisibility(View.VISIBLE);
         weatherTemp.setVisibility(View.VISIBLE);
         weatherCity.setVisibility(View.VISIBLE);
@@ -805,10 +890,8 @@ public final class MainActivity extends Activity {
 
         // Static aurora backdrop in the palette of the app behind: same tone as home,
         // rendered once (no animation, no timers) so the page feels part of the launcher.
-        AppEntry cur = currentHomeEntry();
-        if (mode == MODE_GRID && selectedGrid >= 0 && selectedGrid < allApps.size()) {
-            cur = allApps.get(selectedGrid);
-        }
+        AppEntry cur = mode == MODE_GRID && selectedGrid < allApps.size()
+                ? details(allApps.get(selectedGrid)) : currentHomeEntry();
         int mainColor = cur != null ? cur.mainColor : 0xFF2A2A33;
         int accentColor = cur != null ? cur.accentColor : 0xFF3F3F4D;
         StaticAuroraView backdrop = new StaticAuroraView(this);
@@ -839,7 +922,7 @@ public final class MainActivity extends Activity {
         panel.addView(title);
 
         TextView section = new TextView(this);
-        section.setText("天气城市（手动兜底）");
+        section.setText("天气 · 手动查询发送地名，自动定位使用公网 IP，预报使用坐标");
         section.setTextColor(0xB3FFFFFF);
         section.setTypeface(Ui.MEDIUM);
         section.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
@@ -886,7 +969,9 @@ public final class MainActivity extends Activity {
         });
 
         settingsStatus = new TextView(this);
-        settingsStatus.setText("留空并恢复自动定位；自动定位来自当前公网 IP，手动填写优先。");
+        settingsStatus.setText(weatherRepo.isEnabled()
+                ? (weatherRepo.manualCity().isEmpty() ? "当前使用 IP 自动定位" : "当前使用手动城市")
+                : "天气已关闭 · 保存城市或选择 IP 自动定位可重新开启");
         settingsStatus.setTextColor(0xB3FFFFFF);
         settingsStatus.setTypeface(Ui.REGULAR);
         settingsStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
@@ -903,7 +988,7 @@ public final class MainActivity extends Activity {
         btnRowLp.topMargin = dpi(12f);
         panel.addView(buttons, btnRowLp);
 
-        TextView save = makeButton("保存并更新", new Runnable() {
+        TextView save = makeButton("保存城市", new Runnable() {
             @Override
             public void run() {
                 submitCity();
@@ -911,7 +996,7 @@ public final class MainActivity extends Activity {
         });
         buttons.addView(save);
 
-        TextView auto = makeButton("恢复自动定位", new Runnable() {
+        TextView auto = makeButton("IP 自动定位", new Runnable() {
             @Override
             public void run() {
                 settingsStatus.setText("正在恢复自动定位…");
@@ -928,7 +1013,16 @@ public final class MainActivity extends Activity {
         autoLp.leftMargin = dpi(12f);
         buttons.addView(auto, autoLp);
 
-        TextView close = makeButton("关闭", new Runnable() {
+        TextView off = makeButton("关闭天气", new Runnable() {
+            @Override public void run() {
+                disableWeather();
+            }
+        });
+        LinearLayout.LayoutParams offLp = wrap();
+        offLp.leftMargin = dpi(12f);
+        buttons.addView(off, offLp);
+
+        TextView close = makeButton("完成", new Runnable() {
             @Override
             public void run() {
                 hideSettings();
@@ -975,14 +1069,7 @@ public final class MainActivity extends Activity {
         }
 
         if (city.length() == 0) {
-            settingsStatus.setText("正在恢复自动定位…");
-            weatherRepo.setManualCity("", new WeatherRepository.Callback() {
-                @Override
-                public void onResult(WeatherRepository.WeatherData data, String status) {
-                    weatherCallback(data, status);
-                    if (settingsVisible) settingsEdit.setText("");
-                }
-            });
+            settingsStatus.setText("请输入城市名，或选择「IP 自动定位」");
         } else {
             settingsStatus.setText("正在查找城市并更新天气…");
             weatherRepo.setManualCity(city, new WeatherRepository.Callback() {
@@ -997,7 +1084,7 @@ public final class MainActivity extends Activity {
     /** Adds the marimba sound toggle row to the settings panel (default ON). */
     private void onCreateExtraSettings(LinearLayout panel) {
         soundToggleView = new TextView(this);
-        soundToggleView.setText(soundEnabled ? "按键音效：开" : "按键音效：关");
+        soundToggleView.setText(sfx.isEnabled() ? "桌面与全局按键音：开" : "桌面与全局按键音：关");
         soundToggleView.setTextColor(0xFFFFFFFF);
         soundToggleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         soundToggleView.setTypeface(Ui.MEDIUM);
@@ -1010,11 +1097,9 @@ public final class MainActivity extends Activity {
         soundToggleView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                soundEnabled = !soundEnabled;
-                prefs.edit().putBoolean("sound_enabled", soundEnabled).apply();
-                sfx.setEnabled(soundEnabled);
-                soundToggleView.setText(soundEnabled ? "按键音效：开" : "按键音效：关");
-                if (soundEnabled) sfx.playSwitch();
+                sfx.setEnabled(!sfx.isEnabled());
+                soundToggleView.setText(sfx.isEnabled() ? "桌面与全局按键音：开" : "桌面与全局按键音：关");
+                sfx.playSwitch();
             }
         });
         LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
@@ -1045,7 +1130,7 @@ public final class MainActivity extends Activity {
                     handler.removeCallbacks(autoRotateTick);
                     autoRotateActive = false;
                 }
-                if (soundEnabled) sfx.playSwitch();
+                sfx.playSwitch();
             }
         });
         LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
@@ -1070,7 +1155,7 @@ public final class MainActivity extends Activity {
                 bootIntroEnabled = !bootIntroEnabled;
                 prefs.edit().putBoolean("boot_intro_enabled", bootIntroEnabled).apply();
                 bootIntroToggleView.setText(bootIntroEnabled ? "开机动画：开" : "开机动画：关");
-                if (soundEnabled) sfx.playSwitch();
+                sfx.playSwitch();
             }
         });
         LinearLayout.LayoutParams bootLp = new LinearLayout.LayoutParams(
@@ -1092,7 +1177,7 @@ public final class MainActivity extends Activity {
         dockEditView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (soundEnabled) sfx.playSwitch();
+                sfx.playSwitch();
                 showDockPicker();
             }
         });
@@ -1108,12 +1193,14 @@ public final class MainActivity extends Activity {
      * Works for any package, curated or not - the launcher is not tied to a brand list.
      */
     private void showDockPicker() {
-        List<AppEntry> candidates = loadLaunchableApps();
+        if (!settingsVisible || dockPickerOverlay != null) return;
+        Map<String, String> candidates = loadLaunchableApps();
         if (candidates.isEmpty()) return;
 
         FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0xCC04050B);
-        overlay.setFocusable(true);
+        overlay.setClickable(true);
+        overlay.setFocusable(false);
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -1142,7 +1229,7 @@ public final class MainActivity extends Activity {
         subLp.bottomMargin = dpi(8f);
         panel.addView(sub, subLp);
 
-        final List<String> current = new ArrayList<>(dockPkgs());
+        final Set<String> current = new HashSet<>(dockPkgs());
         final List<TextView> rows = new ArrayList<>();
 
         // The list is scrollable: any TV can carry dozens of apps, and the panel must
@@ -1153,30 +1240,33 @@ public final class MainActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         scroller.addView(list);
 
-        for (final AppEntry e : candidates) {
+        for (Map.Entry<String, String> candidate : candidates.entrySet()) {
+            final String pkg = candidate.getKey();
+            final String name = candidate.getValue();
             final TextView row = new TextView(this);
-            final boolean on = current.contains(e.pkg);
-            row.setText((on ? "✓  " : "     ") + e.name);
+            final boolean on = current.contains(pkg);
+            row.setText((on ? "✓  " : "     ") + name);
             row.setTextColor(on ? 0xFFFFFFFF : 0xB3FFFFFF);
             row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
             row.setTypeface(Ui.MEDIUM);
             row.setIncludeFontPadding(false);
             row.setPadding(dpi(14f), dpi(9f), dpi(14f), dpi(9f));
+            row.setId(View.generateViewId());
             row.setFocusable(true);
             row.setClickable(true);
             row.setBackground(fieldBackground());
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (current.contains(e.pkg)) {
-                        current.remove(e.pkg);
+                    if (current.contains(pkg)) {
+                        current.remove(pkg);
                     } else {
-                        current.add(e.pkg);
+                        current.add(pkg);
                     }
-                    final boolean nowOn = current.contains(e.pkg);
-                    row.setText((nowOn ? "✓  " : "     ") + e.name);
+                    final boolean nowOn = current.contains(pkg);
+                    row.setText((nowOn ? "✓  " : "     ") + name);
                     row.setTextColor(nowOn ? 0xFFFFFFFF : 0xB3FFFFFF);
-                    if (soundEnabled) sfx.playSwitch();
+                    sfx.playSwitch();
                 }
             });
             row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
@@ -1205,11 +1295,10 @@ public final class MainActivity extends Activity {
         TextView save = makeButton("保存", new Runnable() {
             @Override
             public void run() {
-                prefs.edit().putStringSet(KEY_DOCK_PKGS, new HashSet<>(current)).apply();
-                rootView.removeView(overlay);
+                DockPreferences.save(prefs, candidates.keySet(), current);
+                dismissDockPicker();
                 reloadApps();
                 refreshDockRow();
-                if (!settingsVisible) showSettings();
             }
         });
         buttons.addView(save);
@@ -1217,11 +1306,10 @@ public final class MainActivity extends Activity {
         TextView reset = makeButton("恢复推荐", new Runnable() {
             @Override
             public void run() {
-                prefs.edit().remove(KEY_DOCK_PKGS).apply();
-                rootView.removeView(overlay);
+                DockPreferences.reset(prefs);
+                dismissDockPicker();
                 reloadApps();
                 refreshDockRow();
-                if (!settingsVisible) showSettings();
             }
         });
         LinearLayout.LayoutParams resetLp = wrap();
@@ -1231,7 +1319,7 @@ public final class MainActivity extends Activity {
         TextView cancel = makeButton("取消", new Runnable() {
             @Override
             public void run() {
-                rootView.removeView(overlay);
+                dismissDockPicker();
             }
         });
         LinearLayout.LayoutParams cancelLp = wrap();
@@ -1239,6 +1327,10 @@ public final class MainActivity extends Activity {
         buttons.addView(cancel, cancelLp);
 
         overlay.addView(panel, lp);
+        dockPickerOverlay = overlay;
+        settingsOverlay.setDescendantFocusability(FrameLayout.FOCUS_BLOCK_DESCENDANTS);
+        settingsOverlay.setFocusable(false);
+        settingsOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         rootView.addView(overlay, match());
         // Focus must never escape a modal: on a remote there is no pointer to steer back,
         // and the home tiles underneath would steal the OK press. Pin the last row to the
@@ -1253,66 +1345,62 @@ public final class MainActivity extends Activity {
                 b.setNextFocusUpId(lastRow.getId());
                 b.setNextFocusDownId(firstRow.getId());
             }
-            if (lastRow.getId() == View.NO_ID) lastRow.setId(View.generateViewId());
-            if (firstRow.getId() == View.NO_ID) firstRow.setId(View.generateViewId());
             lastRow.setNextFocusDownId(save.getId());
             firstRow.setNextFocusUpId(save.getId());
             firstRow.requestFocus();
         }
     }
 
-    /** All launchable apps on this TV, curated ones first, then alphabetical. */
-    private List<AppEntry> loadLaunchableApps() {
+    /** Only retain package names and labels. Keep curated order, then PackageManager order. */
+    private Map<String, String> loadLaunchableApps() {
         PackageManager pm = getPackageManager();
-        Map<String, Def> curated = new HashMap<>();
-        for (Def d : CURATED) curated.put(d.pkg, d);
-        List<AppEntry> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        Set<String> skip = new HashSet<>(Arrays.asList(
-                getPackageName(), "com.dangbei.tvlauncher", "com.android.settings"));
-
+        Map<String, String> out = new LinkedHashMap<>();
         for (Def d : CURATED) {
-            AppEntry e = AppEntry.load(this, pm, d.pkg, d.name, d.category, d.desc, d.main, d.accent);
-            if (e == null) continue;
-            seen.add(e.pkg);
-            out.add(e);
+            AppEntry.Launchable app = AppEntry.resolve(pm, d.pkg, d.name);
+            if (app != null) out.put(d.pkg, app.name);
         }
-        Intent q = new Intent(Intent.ACTION_MAIN);
-        q.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        List<ResolveInfo> ris = pm.queryIntentActivities(q, 0);
-        if (ris.isEmpty()) {
-            q = new Intent(Intent.ACTION_MAIN);
-            q.addCategory(Intent.CATEGORY_LAUNCHER);
-            ris = pm.queryIntentActivities(q, 0);
-        }
-        for (ResolveInfo ri : ris) {
-            if (ri.activityInfo == null) continue;
-            String pkg = ri.activityInfo.packageName;
-            if (pkg == null || seen.contains(pkg) || skip.contains(pkg)) continue;
-            AppEntry e = AppEntry.load(this, pm, pkg, null, "", "", 0, 0);
-            if (e == null) continue;
-            seen.add(pkg);
-            out.add(e);
+        for (String pkg : AppCatalog.query(pm, getPackageName())) {
+            if (out.containsKey(pkg)) continue;
+            AppEntry.Launchable app = AppEntry.resolve(pm, pkg, null);
+            if (app != null) out.put(pkg, app.name);
         }
         return out;
     }
 
     private void weatherCallback(WeatherRepository.WeatherData data, String status) {
+        scheduleWeather();
         if (data != null) applyWeather(data);
         if (settingsVisible && settingsStatus != null && status != null) {
             settingsStatus.setText(status);
         }
     }
 
+    private void dismissDockPicker() {
+        if (dockPickerOverlay == null) return;
+        rootView.removeView(dockPickerOverlay);
+        dockPickerOverlay = null;
+        if (settingsVisible) {
+            settingsOverlay.setDescendantFocusability(FrameLayout.FOCUS_BEFORE_DESCENDANTS);
+            settingsOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            dockEditView.requestFocus();
+        }
+    }
+
     private void hideSettings() {
         if (!settingsVisible) return;
         settingsVisible = false;
+        dismissDockPicker();
         if (settingsOverlay != null) {
             rootView.removeView(settingsOverlay);
             settingsOverlay = null;
         }
         settingsEdit = null;
         settingsStatus = null;
+        dockEditView = null;
+        soundToggleView = null;
+        autoRotateToggleView = null;
+        bootIntroToggleView = null;
+        refreshApps.run();
         aurora.wake();
         scheduleAutoRotate();
     }
@@ -1453,8 +1541,7 @@ public final class MainActivity extends Activity {
         if (settingsVisible) {
             if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_BUTTON_B) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                    hideSettings();
-                    sfx.playBack();
+                    onBackPressed();
                 }
                 return true;
             }
@@ -1465,6 +1552,12 @@ public final class MainActivity extends Activity {
                 handler.removeCallbacks(autoRotateTick);
                 autoRotateActive = false;
                 showSettings();
+            }
+            return true;
+        }
+        if (mode == MODE_GRID && (kc == KeyEvent.KEYCODE_PAGE_UP || kc == KeyEvent.KEYCODE_PAGE_DOWN)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                selectGrid(AppPages.turn(selectedGrid, allApps.size(), kc == KeyEvent.KEYCODE_PAGE_UP ? -1 : 1));
             }
             return true;
         }
@@ -1519,7 +1612,7 @@ public final class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_NUMPAD_ENTER:
                 case KeyEvent.KEYCODE_BUTTON_A:
                     if (!repeat && selectedGrid >= 0 && selectedGrid < allApps.size()) {
-                        launchEntry(allApps.get(selectedGrid));
+                        launchEntry(details(allApps.get(selectedGrid)));
                     }
                     return true;
                 case KeyEvent.KEYCODE_BACK:
@@ -1538,7 +1631,8 @@ public final class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (settingsVisible) {
-            hideSettings();
+            if (dockPickerOverlay != null) dismissDockPicker();
+            else hideSettings();
             sfx.playBack();
         } else if (mode == MODE_GRID) {
             sfx.playBack();
@@ -1558,9 +1652,8 @@ public final class MainActivity extends Activity {
         }
         handleCityExtra(intent);
         stopAutoRotateAndReschedule();
-        if (intent.getBooleanExtra("boot_intro", false) || intent.getBooleanExtra("force_intro", false)) {
-            boolean force = intent.getBooleanExtra("force_intro", false);
-            intent.removeExtra("force_intro");
+        boolean force = consumeForcedIntro(intent);
+        if (intent.getBooleanExtra("boot_intro", false) || force) {
             intent.removeExtra("boot_intro");
             maybePlayBootIntro(force);
         }
@@ -1593,36 +1686,68 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         aurora.resume();
-        if (allAppsLoaded) {
-            if (launching) {
-                launching = false;
-                if (mode == MODE_GRID) exitToHome(false);
-            }
-            updateClock();
-            handler.removeCallbacks(clockTick);
-            handler.postDelayed(clockTick, 10000L);
-            handler.removeCallbacks(weatherTick);
-            handler.postDelayed(weatherTick, WEATHER_INTERVAL_MS);
-            refreshWeather(false);
-            stopAutoRotateAndReschedule();
+        if (launching) {
+            launching = false;
+            if (mode == MODE_GRID) exitToHome(false);
         }
+        refreshApps.run();
+        updateVisibleTiles();
+        // An empty catalog can become nonempty without another onResume().
+        updateClock();
+        handler.removeCallbacks(clockTick);
+        handler.postDelayed(clockTick, 10000L);
+        scheduleWeather();
+        refreshWeather(false);
+        stopAutoRotateAndReschedule();
     }
 
     @Override
     protected void onPause() {
+        resumed = false;
+        tileLoader.pause();
+        weatherRepo.pauseAutomaticRefresh();
+        handler.removeCallbacks(refreshApps);
         cancelBootIntro();
+        if (settingsVisible) hideSettings();
         handler.removeCallbacks(clockTick);
         handler.removeCallbacks(weatherTick);
         handler.removeCallbacks(autoRotateTick);
         autoRotateActive = false;
-        if (settingsVisible) hideSettings();
         aurora.pause();
         super.onPause();
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        // Keep a single warm preview for ordinary returns to HOME.
+        previews.trimToSize(1);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level == TRIM_MEMORY_UI_HIDDEN) {
+            previews.trimToSize(1);
+        } else if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            previews.evictAll();
+            if (!resumed) tileLoader.trimHidden();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        previews.evictAll();
+        if (!resumed) tileLoader.trimHidden();
+    }
+
+    @Override
     protected void onDestroy() {
+        unregisterReceiver(packageChanges);
+        tileLoader.shutdown();
         cancelBootIntro();
         handler.removeCallbacksAndMessages(null);
         weatherRepo.shutdown();

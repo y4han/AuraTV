@@ -6,6 +6,8 @@
 
 ![Aura TV 主界面](docs/preview.jpg)
 
+预览图已隐藏顶部日期、时间和天气信息。实际桌面保留这些功能。
+
 ## 目录
 
 - [概述](#概述)
@@ -96,17 +98,22 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 
 ### 动态 Dock
 
-首页图标栏并非固定清单。首次启动时从已安装应用中按推荐顺序生成；此后可在设置中自行勾选，排列顺序即勾选列表顺序；未安装的包自动跳过，不留空位。
+首页图标栏并非固定清单。首次启动时从已安装应用中按推荐顺序生成；此后可在设置中自行勾选，保存后按选择面板从上到下排列；未安装的包自动跳过，不留空位。
 
-更换设备或增删应用后，图标栏随之调整。
+安装、卸载、更新或启停应用后，桌面自动刷新。在其他应用或设置页时，刷新推迟到返回桌面。卸载本身不会抹掉自选记录，重新安装后可回到原位。
 
 ### 全部应用
 
-按上键进入，展示设备上所有可启动的应用，名称取自应用自身的 label。
+按上键进入，电视和普通安卓应用都能显示。同一应用的电视入口优先。
 
 ### 天气信息
 
-右上角显示当前天气，通过公网 IP 定位、Open-Meteo 取数，无需 API key。定位精度至区县，境内显示「省 / 市 · 区县」，境外仅显示城市名。离线时保留上次结果，不显示错误提示。
+天气默认开启。首次启动若没有手动城市或有效缓存，桌面会尝试 IP 自动定位。定位结果为估算值，部分地区显示英文地名。右上角仅在有天气数据时显示温度和城市。
+
+- **保存城市**　手动输入的地名先发送到 OpenStreetMap 的 Nominatim，查不到时尝试 Open-Meteo 地理编码。已保存的手动模式不会查询 IP 定位服务。输入框留空不会改变现有模式。
+- **IP 自动定位**　通过 ipwho.is 估计地区，使用公网出口 IP，无需设备位置权限。定位通常缓存 24 小时。主动选用该项会移除原手动选择。
+- **查询天气**　坐标保留四位小数，交由 Open-Meteo 获取天气，通常每 30 分钟刷新。服务方可以看到连接的出口 IP。以上请求使用 HTTPS。地名数据来自 OpenStreetMap 贡献者及 Open-Meteo，天气数据来自 Open-Meteo。
+- **关闭天气**　隐藏天气，停止定时刷新和后续请求，尝试中断正在进行的连接。已发出的请求无法撤回。关闭状态跨重启保留。城市、坐标与上次天气保留在应用本地。重新保存有效城市或选择 IP 自动定位可开启天气。
 
 ### 开机动画
 
@@ -114,7 +121,7 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 
 ### 按键音效
 
-采用海信自带的「喜上眉梢」三音（焦点、确认、返回），由桌面自身播放。无障碍服务将同一套音效覆盖至其他应用，使设置页与视频应用内按键同样发声。单次按键仅播放一次。
+采用海信自带的「喜上眉梢」三音（焦点、确认、返回），由桌面自身播放。开启 Aura TV 无障碍服务后，可在其他应用内补充同一套按键音。关闭「桌面与全局按键音」会同时停止两处的 Aura 音效，不会静音其他应用自身的声音，也不会关闭开机交接。
 
 可在设置中开关。
 
@@ -128,7 +135,7 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 
 | 按键 | 行为 |
 | --- | --- |
-| ← → | 在图标栏左右移动焦点 |
+| ← → | 在图标栏左右循环移动，较长的列表跟随焦点平移 |
 | 上 | 进入全部应用 |
 | OK | 启动当前应用 |
 | 菜单键 | 打开设置 |
@@ -136,7 +143,9 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 
 **全部应用**
 
-方向键在网格内移动，OK 启动，返回回到首页。
+每页 4 列、3 行。方向键移动焦点，在末行按下进入下一页，在首行按上返回前一页。带翻页键的遥控器也可直接使用 Page Up / Page Down。OK 启动当前高亮应用，返回键回到首页。
+
+从 Dock 的具体应用按上进入时，网格直接定位到它所在的页。从「全部应用」入口进入时，恢复上次网格焦点。
 
 **设置页**
 
@@ -148,8 +157,8 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 
 | 项目 | 说明 |
 | --- | --- |
-| 天气城市 | 手动指定城市，留空则按 IP 自动定位 |
-| 按键音效 | 开关，默认开启 |
+| 天气城市 | 保存城市、IP 自动定位或关闭天气 |
+| 桌面与全局按键音 | 默认开启，升级后沿用原开关状态。全局补音需要无障碍服务 |
 | 待机轮换 | 开启后 15 秒无操作，焦点自动移至下一个应用 |
 | 开机动画 | 开关 |
 | Dock 应用 | 进入勾选面板，决定首页显示哪些应用 |
@@ -159,16 +168,25 @@ Aura TV 仅保留必要元素：一排常用应用、一张当前应用的大图
 面板列出设备上所有可启动应用，带 `✓` 的为当前选中项。
 
 - 单击切换选中状态
-- 「保存」写入配置并立即刷新首页
+- 「保存」按面板顺序写入配置并立即刷新首页。取消全部勾选后只保留「全部应用」入口
 - 「恢复推荐」清除自选，返回默认列表
 - 「取消」放弃修改
+
+旧版使用无序集合保存自选成员。首次升级会固定当时读到的顺序，重新保存后按面板顺序排列。
 
 面板内焦点闭环移动：行至末项后继续向下将回到按钮区，不会越出至背景上的应用卡片。
 
 ### ADB 调试接口
 
+普通构建忽略 `set_city` 和 `force_intro`，不输出逐应用的预览日志。仅在隔离测试设备上使用诊断构建。下例使用独立包名，输出文件名自动追加 `-diagnostic`。诊断包的这两个参数也能被其他可启动桌面的应用调用，请勿分发。天气关闭时，诊断参数也不能重开天气。
+
 ```bash
-PKG=io.github.aura.tvlauncher     # 替换为实际 applicationId
+APP_ID=io.github.aura.tvlauncher.localdiag AURA_DIAGNOSTICS=1 OUT_NAME=AuraTV-local ./app/build_apk.sh
+adb install -r app/dist/AuraTV-local-diagnostic.apk
+```
+
+```bash
+PKG=io.github.aura.tvlauncher.localdiag     # 诊断包的实际 applicationId
 
 # 仅使用公开测试地名，避免将个人地址写入命令历史或发送给地理编码服务
 read -r -p "测试城市（中文或英文字母） " TEST_CITY
@@ -183,13 +201,13 @@ adb shell am start -n $PKG/io.github.aura.tvlauncher.MainActivity --ez force_int
 adb logcat -s AuraTV:I
 ```
 
-日志为每个应用输出一行，示例已隐去名称和包名。
+诊断包在装载预览时只记录取色来源和横幅是否存在。普通包和诊断包均不记录应用名称、包名、全局按键事件或其他应用的前台窗口变化。
 
 ```
-APP [package] | [label] | main=#2F86FF accent=#20D6F2 src=preset | banner=1.78 icon=256x256
+preview src=preset banner=true
 ```
 
-`src=preset` 表示使用内置品牌卡，`src=icon` 表示颜色提取自图标。
+`src=preset` 表示使用预设颜色，`src=icon` 表示从图标取色，`src=fallback` 表示使用默认颜色。
 
 ---
 
@@ -224,8 +242,9 @@ APP_ID=com.example.mytv ANDROID_HOME=/path/to/android-sdk ./app/build_apk.sh
 APP_ID=com.example.mytv VERSION_CODE=2 VERSION_NAME=1.1 OUT_NAME=AuraTV-1.1 \
   ANDROID_HOME=/path/to/android-sdk ./app/build_apk.sh
 
-# 使用自有签名
-KEYSTORE=/path/to/my.keystore ./app/build_apk.sh
+# 指向已有且与脚本的调试别名和口令一致的密钥，先确认文件存在
+KEYSTORE=/path/to/existing.keystore
+test -f "$KEYSTORE" && KEYSTORE="$KEYSTORE" ./app/build_apk.sh
 ```
 
 产物位于 `app/dist/`，构建结束后输出 sha256。
@@ -246,7 +265,7 @@ apksigner       →  签名
 
 ### 签名管理
 
-首次构建会在 `app/keys/` 生成一个 keystore。后续升级必须使用同一个，否则系统会拒绝覆盖安装。正式发布应替换为自有密钥并妥善保存。
+默认构建在本机 `app/keys/` 创建调试密钥。不同机器生成的密钥通常不同。Android 8 覆盖安装要沿用原包名和原签名证书，版本码不得降低。首次发布前确定并备份签名密钥，发布后不要直接换签。当前脚本固定使用调试别名和口令，单独设置 `KEYSTORE` 不支持任意自有密钥，指定路径不存在时还会生成调试密钥。
 
 ---
 
@@ -254,60 +273,60 @@ apksigner       →  签名
 
 ### 安装步骤
 
-前提为设备已开启 ADB 调试。海信 VIDAA 在「设置 → 关于 → 开发者选项」中开启，其他品牌路径相近。
+仅在可信网络中开启电视的 ADB 调试，核对设备地址和授权提示。以下命令在电脑的 Bash 中执行，示例假设只连接一台电视。先保留原厂桌面，并确认可以用遥控器进入系统设置。
+
+**1. 记录原状态。** 在本机输入电视地址，私下记下默认桌面的完整组件和已启用的无障碍服务。若系统返回选择器、没有默认项或不支持查询，在系统设置里核对并记录，不要把选择器当作原厂桌面。
 
 ```bash
-# 1. 连接；按提示输入设备地址和端口
 read -r -p "电视 IP 和端口 " TV_ENDPOINT
 if [[ -n "$TV_ENDPOINT" ]]; then adb connect "$TV_ENDPOINT"; fi
 adb devices
-
-# 2. 安装
-adb install -r app/dist/AuraTV-1.0.apk
-
-# 3. 设为默认桌面（类名必须完整）
-adb shell cmd package set-home-activity \
-    io.github.aura.tvlauncher/io.github.aura.tvlauncher.MainActivity
-
-# 4. 启用无障碍服务（全局按键音依赖它，类名同样必须完整）
-adb shell settings put secure enabled_accessibility_services \
-    io.github.aura.tvlauncher/io.github.aura.tvlauncher.AuraBootAccessibilityService
-adb shell settings put secure accessibility_enabled 1
-
-# 5. 启动
-adb shell am start -n io.github.aura.tvlauncher/io.github.aura.tvlauncher.MainActivity
+adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
+adb shell settings get secure enabled_accessibility_services
 ```
 
-将 `io.github.aura.tvlauncher` 替换为构建时使用的 `APP_ID`。
+公开反馈问题时，只摘录必要的错误信息。请遮盖序列号、网络地址、账户名、城市、个人应用和无障碍服务列表。不要上传完整的设备日志、偏好文件或签名密钥。
+
+**2. 安装并试用。** 按实际 APK 修改 `PKG` 和文件名。组件名只有斜杠左侧使用安装包名，右侧固定为完整 Java 类名。先检查能否正常启动、进入设置、返回。此时无需更改默认桌面或启用无障碍。
+
+```bash
+PKG=io.github.aura.tvlauncher
+APK=app/dist/AuraTV-1.0.apk
+MAIN="$PKG/io.github.aura.tvlauncher.MainActivity"
+adb install -r "$APK" && adb shell am start -n "$MAIN"
+```
+
+**3. 按需设为默认桌面。** 优先在系统设置中选择 Aura TV。支持以下命令的固件也可在同一终端执行，随后按 HOME 验证。若系统拒绝，保留原桌面，不要停用它。
+
+```bash
+adb shell cmd package set-home-activity "$MAIN"
+```
+
+**4. 按需开启全局按键音和开机交接。** 在系统设置的无障碍服务中单独启用对应的 Aura TV。该服务可感知其他应用的窗口和按键事件，开机时可能主动切回桌面。桌面内按键音不依赖这项授权。若系统限制开启，可继续使用基础桌面。不要覆盖服务列表或重置无障碍总开关。
 
 ### 常见问题
 
-**组件类名不可简写。** 完整路径为 `io.github.aura.tvlauncher.MainActivity`，写成 `.MainActivity` 会失败：
-
-```
-java.lang.IllegalArgumentException: Component ... cannot be home on user 0
-```
-
-**重装后需重新绑定无障碍服务。** 卸载重装会清除绑定，表现为桌面内有按键音、其他应用无声。重新执行第 4 步；若仍不生效，重置开关以触发重新绑定：
+- **安装失败。** 先检查包名、签名证书和版本码。为保留用户数据，不要通过卸载旧版或清除数据解决冲突。更换包名会另装一份，配置相互独立。
+- **找不到组件。** 确认变量 `PKG` 与 APK 一致。即使安装包名为 `com.example.mytv`，组件也应写成 `com.example.mytv/io.github.aura.tvlauncher.MainActivity`。
+- **全局音效失效。** 在系统设置确认 Aura TV 的授权，必要时只重新开启该服务。用以下只读命令核对绑定，并确认之前启用的其他服务仍在。
 
 ```bash
-adb shell settings put secure accessibility_enabled 0
-adb shell settings put secure accessibility_enabled 1
-```
-
-确认绑定状态：
-
-```bash
-adb shell dumpsys accessibility | grep "Aura TV"
+adb shell settings get secure enabled_accessibility_services
+adb shell dumpsys accessibility
 ```
 
 ### 恢复原厂桌面
 
-```bash
-adb shell cmd package set-home-activity com.jamdeo.tv.vod/.MainActivity
-```
+1. 只撤销此次为 Aura TV 新开启的无障碍服务，其他服务保持原状。
+2. 在系统设置中选回记录的桌面。若原来没有默认项，清除 Aura TV 的默认选择。也可将下方变量设为安装前记录的真实组件后执行。不要照搬其他机型的组件名。
+3. 按 HOME 并重启验证。切回原桌面不会自动关闭 Aura TV 的开机广播。仅为试用新装的副本如仍自动启动，可在系统应用设置中停用该副本。不要停用原厂桌面。完成后断开 ADB，按需关闭调试。
 
-`com.jamdeo.tv.vod` 为海信原厂桌面，其他品牌替换为对应包名。该包不应停用，停用后开机可能长时间停留在「信号搜索中」。
+```bash
+read -r -p "输入已记录的原桌面组件（包名/类名）：" OLD_HOME
+if [[ "$OLD_HOME" =~ ^[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+$ ]]; then
+  adb shell cmd package set-home-activity "$OLD_HOME"
+fi
+```
 
 ---
 
@@ -317,15 +336,21 @@ adb shell cmd package set-home-activity com.jamdeo.tv.vod/.MainActivity
 
 ### 应用发现机制
 
-不依赖白名单，按以下顺序查找：
+网格和 Dock 选择器使用相同的入口查询规则。
 
-1. `CATEGORY_LEANBACK_LAUNCHER`，即电视专用应用
-2. 结果为空时回退 `CATEGORY_LAUNCHER`，普通安卓应用同样纳入，兼容非 TV 设备
-3. 排除自身、系统设置页及显式排除的包
+1. 同时查询 `CATEGORY_LEANBACK_LAUNCHER` 和 `CATEGORY_LAUNCHER`，按包名去重。电视入口优先，缺少时使用普通入口。
+2. 保留可启动的系统应用和内置电视设置入口。通用查询跳过桌面自身、`com.android.settings` 和 `com.dangbei.tvlauncher`。
+3. 个别普通安卓应用可能只支持触摸操作。
 
 ### 应用名称解析
 
 内置表中已有的采用精修名称（如「云视听极光」而非「腾讯视频」）；表中未收录的直接读取应用自身 label，读取失败则以包名作为回退。
+
+### 列表与预览内存
+
+应用目录保存包名与显示名。Dock 可见区、当前网格页和最近使用栏按需生成图标，离开可见区后释放对应条目的图标引用。完整预览按需加载，前台缓存最多 4 项，桌面停止显示后最多保留 1 项。收到系统内存压力通知时可清空预览缓存，界面隐藏时也可释放普通图标引用。
+
+离开桌面后停止时钟定时更新、自动天气请求、图标加载和待机轮换，已提交的手动选城仍可完成。回到桌面后按需恢复。只有 Dock 中至少有两个真实应用时才会启动待机轮换。
 
 ### 主题色提取
 
@@ -340,8 +365,7 @@ adb shell cmd package set-home-activity com.jamdeo.tv.vod/.MainActivity
 
 ### 大图三级回退
 
-按前述三级来源依次尝试。没有内置品牌卡且应用不提供横幅时，桌面使用图标与提取色合成 640×360 大图。
-
+按前述三级来源依次尝试。没有内置品牌卡且应用不提供横幅时，桌面使用图标与提取色合成 640×360 大图。诊断日志中的 `banner=false` 表示没有加载到应用横幅，`src` 仅说明取色来源。
 
 ---
 
@@ -366,7 +390,7 @@ APP_ID=io.github.aura.tvlauncher ./build_apk.sh    # 全新安装
 APP_ID=com.your.tvhome ./build_apk.sh              # 覆盖设备上已有桌面
 ```
 
-后者对系统而言仍是同一应用，因此用户数据、Dock 自选与无障碍绑定均得以保留。
+仅当后者的包名、签名证书与已安装版本一致且版本码不降低时，才可原地升级并保留应用数据。升级后核对 Dock 自选、天气设置、默认桌面及无障碍绑定。
 
 ### 按键音实现
 
@@ -401,7 +425,12 @@ app/
     AuroraBackdropView.java        实时极光，内部 480×270
     StaticAuroraView.java          设置页静态同色背景
     DockView.java                  首页图标栏
-    AllAppsView.java               全部应用
+    AppCatalog.java                电视与普通应用入口查询
+    DockPreferences.java           自选成员与顺序兼容
+    AllAppsView.java               全部应用的当前页
+    AppPages.java                  网格跨页及 Dock 可见范围
+    AppTile.java                   应用名称和可见图标
+    TileLoader.java                在后台生成可见图标
     FocusPreviewView.java          左侧大图
     AppEntry.java                  应用条目装载，含大图三级回退
     BrandPalette.java              图标取色，24 色相桶

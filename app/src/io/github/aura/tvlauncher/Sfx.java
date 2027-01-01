@@ -1,9 +1,9 @@
 package io.github.aura.tvlauncher;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
-import android.util.Log;
 
 /**
  * Key tones for Aura TV - the stock Hisense "喜上眉梢" (Upbeat) theme, replayed by Aura.
@@ -25,14 +25,14 @@ import android.util.Log;
  * Aura can reproduce the exact stock timbre without re-enabling the advertising
  * packages. One stream only: a new cue stops the previous one.
  */
-final class Sfx {
-    private static final String TAG = "AuraTV";
-
+final class Sfx implements SharedPreferences.OnSharedPreferenceChangeListener {
     private final SoundPool pool;
     private final int focusId;
     private final int selectId;
     private final int dismissId;
-    private boolean enabled = true;
+    private static final String ENABLED = "sound_enabled";
+    private final SharedPreferences prefs;
+    private boolean enabled;
     private int streamId = 0;
     private float gain = 1.0f;
 
@@ -45,10 +45,23 @@ final class Sfx {
         focusId = pool.load(context, R.raw.sfx_hs_focus, 1);
         selectId = pool.load(context, R.raw.sfx_hs_select, 1);
         dismissId = pool.load(context, R.raw.sfx_hs_dismiss, 1);
+        prefs = context.getSharedPreferences("aura_prefs", Context.MODE_PRIVATE);
+        prefs.registerOnSharedPreferenceChangeListener(this);
+        enabled = prefs.getBoolean(ENABLED, true);
     }
 
-    void setEnabled(boolean enabled) {
-        this.enabled = enabled;
+    boolean isEnabled() {
+        return enabled;
+    }
+
+    void setEnabled(boolean value) {
+        prefs.edit().putBoolean(ENABLED, value).apply();
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences source, String key) {
+        if (key != null && !ENABLED.equals(key)) return;
+        enabled = source.getBoolean(ENABLED, true);
         if (!enabled) stop();
     }
 
@@ -59,25 +72,24 @@ final class Sfx {
 
     /** D-pad / focus movement. */
     void playSwitch() {
-        play(focusId, "focus");
+        play(focusId);
     }
 
     /** OK / click. */
     void playConfirm() {
-        play(selectId, "select");
+        play(selectId);
     }
 
     /** Back / dismiss. */
     void playBack() {
-        play(dismissId, "dismiss");
+        play(dismissId);
     }
 
-    private void play(int id, String cue) {
+    private void play(int id) {
         if (!enabled || id == 0) return;
         try {
             stop();
             streamId = pool.play(id, gain, gain, 1, 0, 1f);
-            Log.i(TAG, "sfx " + cue + " stream=" + streamId);
         } catch (Throwable ignored) {
             streamId = 0;
         }
@@ -94,6 +106,7 @@ final class Sfx {
     }
 
     void release() {
+        prefs.unregisterOnSharedPreferenceChangeListener(this);
         stop();
         try {
             pool.release();

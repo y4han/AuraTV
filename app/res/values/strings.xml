@@ -3,4 +3,5 @@
     <string name="app_name">Aura TV</string>
     <!-- Accessibility service label: it drives boot hand-off and key tones. -->
     <string name="a11y_label">Aura TV</string>
+    <string name="a11y_description">根据按键和窗口切换事件播放全局提示音。开启「开机自动进入」时，可在开机初期切回 Aura TV。服务不读取窗口内容。</string>
 </resources>
